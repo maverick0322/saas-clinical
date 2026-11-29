@@ -30,10 +30,8 @@ internal sealed class EfPatientPersistence(
             logger,
             async ct =>
             {
-                using var keyScope = sessionFactory.CreateKeyScope(context.TenantId);
-                var writeKey = keyScope.GetWriteKey();
-
                 await using var session = await sessionFactory.OpenVerifiedSessionAsync(context.TenantId, ct);
+                var writeKey = session.KeyScope.GetWriteKey();
                 return await ClinicalTransactionExecutor.ExecuteWriteTransactionAsync(
                     session.DbContext,
                     context.TenantId,
@@ -85,7 +83,6 @@ internal sealed class EfPatientPersistence(
             logger,
             async ct =>
             {
-                using var keyScope = sessionFactory.CreateKeyScope(context.TenantId);
                 await using var session = await sessionFactory.OpenVerifiedSessionAsync(context.TenantId, ct);
 
                 var joined = await (
@@ -100,7 +97,7 @@ internal sealed class EfPatientPersistence(
                     return null;
                 }
 
-                var patient = DecryptPatientRow(context.TenantId, keyScope, joined.Patient);
+                var patient = DecryptPatientRow(context.TenantId, session.KeyScope, joined.Patient);
                 return new PatientRecordLookup(patient, joined.ClinicalRecordId);
             },
             cancellationToken);
@@ -121,7 +118,6 @@ internal sealed class EfPatientPersistence(
             logger,
             async ct =>
             {
-                using var keyScope = sessionFactory.CreateKeyScope(context.TenantId);
                 await using var session = await sessionFactory.OpenVerifiedSessionAsync(context.TenantId, ct);
 
                 var joined = await (
@@ -136,7 +132,7 @@ internal sealed class EfPatientPersistence(
                     return null;
                 }
 
-                var patient = DecryptPatientRow(context.TenantId, keyScope, joined.Patient);
+                var patient = DecryptPatientRow(context.TenantId, session.KeyScope, joined.Patient);
                 return new PatientRecordLookup(patient, joined.ClinicalRecordId);
             },
             cancellationToken);
@@ -158,7 +154,6 @@ internal sealed class EfPatientPersistence(
             logger,
             async ct =>
             {
-                using var keyScope = sessionFactory.CreateKeyScope(context.TenantId);
                 await using var session = await sessionFactory.OpenVerifiedSessionAsync(context.TenantId, ct);
 
                 var query =
@@ -204,7 +199,7 @@ internal sealed class EfPatientPersistence(
                 {
                     var birthDate = fieldProtector.DecryptRequired(
                         context.TenantId,
-                        keyScope,
+                        session.KeyScope,
                         ClinicalEncryptedFields.PatientRecordType,
                         row.Id,
                         ClinicalEncryptedFields.Patient.BirthDate,
@@ -236,7 +231,6 @@ internal sealed class EfPatientPersistence(
             logger,
             async ct =>
             {
-                using var keyScope = sessionFactory.CreateKeyScope(context.TenantId);
                 await using var session = await sessionFactory.OpenVerifiedSessionAsync(context.TenantId, ct);
 
                 var rows = await (
@@ -265,7 +259,7 @@ internal sealed class EfPatientPersistence(
                 {
                     var birthDate = fieldProtector.DecryptRequired(
                         context.TenantId,
-                        keyScope,
+                        session.KeyScope,
                         ClinicalEncryptedFields.PatientRecordType,
                         row.Id,
                         ClinicalEncryptedFields.Patient.BirthDate,
@@ -299,10 +293,8 @@ internal sealed class EfPatientPersistence(
             logger,
             async ct =>
             {
-                using var keyScope = sessionFactory.CreateKeyScope(context.TenantId);
-                var writeKey = keyScope.GetWriteKey();
-
                 await using var session = await sessionFactory.OpenVerifiedSessionAsync(context.TenantId, ct);
+                var writeKey = session.KeyScope.GetWriteKey();
 
                 var row = await session.DbContext.Patients
                     .SingleOrDefaultAsync(x => x.Id == patientId, ct);
@@ -325,8 +317,8 @@ internal sealed class EfPatientPersistence(
                         "Patient administrative data was modified concurrently.");
                 }
 
-                var previous = DecryptPatientRow(context.TenantId, keyScope, row);
-                var updated = DecryptPatientRow(context.TenantId, keyScope, row);
+                var previous = DecryptPatientRow(context.TenantId, session.KeyScope, row);
+                var updated = DecryptPatientRow(context.TenantId, session.KeyScope, row);
                 applyUpdate(updated);
 
                 session.DbContext.Entry(row).Property(x => x.ConcurrencyStamp).OriginalValue = expectedConcurrencyStamp;

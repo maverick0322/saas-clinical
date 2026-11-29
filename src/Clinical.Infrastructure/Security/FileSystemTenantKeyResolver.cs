@@ -26,7 +26,8 @@ internal sealed class FileSystemTenantKeyResolver(
         {
             throw new ClinicalApplicationException(
                 ClinicalErrorCode.EncryptionKeyUnavailable,
-                "Encryption key version is invalid.");
+                "Encryption key version is invalid.",
+                "CLINICAL_KEY_INVALID");
         }
 
         var rawBase64 = TenantSecretFileReader.ReadRequiredSecret(
@@ -35,7 +36,9 @@ internal sealed class FileSystemTenantKeyResolver(
             $"{tenantId:D}.v{keyVersion}.key",
             ClinicalErrorCode.EncryptionKeyUnavailable,
             "Tenant encryption key",
-            logger);
+            logger,
+            notFoundStableCode: "CLINICAL_KEY_FILE_NOT_PROJECTED",
+            invalidStableCode: "CLINICAL_KEY_INVALID");
 
         return DecodeAndValidateKey(rawBase64, tenantId, keyVersion);
     }
@@ -56,7 +59,8 @@ internal sealed class FileSystemTenantKeyResolver(
                 ClinicalErrorCode.EncryptionKeyUnavailable);
             throw new ClinicalApplicationException(
                 ClinicalErrorCode.EncryptionKeyUnavailable,
-                "Encryption key file does not contain valid Base64.");
+                "Encryption key file does not contain valid Base64.",
+                "CLINICAL_KEY_INVALID");
         }
 
         if (decoded.Length != RequiredKeyBytes)
@@ -69,7 +73,8 @@ internal sealed class FileSystemTenantKeyResolver(
                 ClinicalErrorCode.EncryptionKeyUnavailable);
             throw new ClinicalApplicationException(
                 ClinicalErrorCode.EncryptionKeyUnavailable,
-                "Encryption key must decode to exactly 32 bytes (256 bits).");
+                "Encryption key must decode to exactly 32 bytes (256 bits).",
+                "CLINICAL_KEY_INVALID");
         }
 
         if (!string.Equals(Convert.ToBase64String(decoded), rawBase64, StringComparison.Ordinal))
@@ -82,7 +87,8 @@ internal sealed class FileSystemTenantKeyResolver(
                 ClinicalErrorCode.EncryptionKeyUnavailable);
             throw new ClinicalApplicationException(
                 ClinicalErrorCode.EncryptionKeyUnavailable,
-                "Encryption key must be stored in canonical Base64 format.");
+                "Encryption key must be stored in canonical Base64 format.",
+                "CLINICAL_KEY_INVALID");
         }
 
         return new TenantKeyMaterial(keyVersion, decoded);

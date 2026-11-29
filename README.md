@@ -8,23 +8,27 @@ Microservicio **Clinical** del proyecto académico **SaaS Vital (Plataforma SaaS
 
 Clinical es propietario de los pacientes de cada clínica, expedientes, asignaciones profesionales y su historial, atenciones, notas, historia clínica común, preparaciones preliminares, mediciones e indicaciones vinculadas a la atención conforme al alcance que se autorice incrementalmente.
 
-- **Estado actual (`CLINICAL-02`):** dominio clínico inicial, casos de uso internos (Vertical Slices en `Clinical.Application`), persistencia privada **EF Core 10 + Npgsql** con migración inicial en esquema `clinical`, verificación de identidad física por tenant (`tenant_metadata`), resolución *fail-closed* de conexiones (`{tenantId:D}.connection`) y cifrado autenticado **AES-256-GCM** con claves independientes por tenant (`{tenantId:D}.v1.key`), además de pruebas unitarias e integración real sobre dos instancias **PostgreSQL 17 TLS** vía Testcontainers.
-- **Sin endpoints de negocio ni autenticación JWT definitiva todavía:** la API pública expone únicamente `/health/live` y `/health/ready` (`scope: "process-only"`).
+- **Estado actual (`CLINICAL-03`):**
+  - Dominio clínico inicial (`CLINICAL-02`), casos de uso internos (Vertical Slices en `Clinical.Application`), persistencia privada **EF Core 10 + Npgsql** en esquema `clinical`, cifrado autenticado **AES-256-GCM** con claves independientes por tenant (`{tenantId:D}.v1.key`).
+  - Preparación segura e idempotente de clínicas mediante servicio gRPC interno **HTTP/2 TLS** (`EnsureClinicalTenantReady` en [`platform_clinical.proto`](docs/contracts/proto/platform_clinical/v1/platform_clinical.proto)), deshabilitado por defecto y autenticado por `x-internal-service-key`.
+  - Confianza PostgreSQL **`SslMode=VerifyFull`** (`{tenantId:D}.connection`, actualización automática desde `Require`, CA común y excepción legacy explícita en `/etc/saas/pki/postgresql/`), huella SHA-256 canónica de claves AES, vinculación durable extendida en `tenant_metadata` (`ExtendTenantMetadataForPreparation`) y exclusión mediante bloqueo asesor PostgreSQL.
+- **Sin endpoints clínicos públicos ni autenticación JWT definitiva todavía:** el puerto HTTP `8080` expone únicamente `/health/live` y `/health/ready` (`scope: "process-only"`).
 
 ## Arquitectura interna
 
-Dirección aprobada en **CLINICAL-00** (ver [`ADR-0001`](docs/adr/ADR-0001-clinical-architecture.md), [`CLINICAL-02`](docs/architecture/CLINICAL-02_ESPECIFICACION_TECNICA_v1.0.md) y [`GEMINI.md`](GEMINI.md)): **Clean Architecture ligera**, operaciones organizadas por funcionalidad (**Vertical Slices**) y **modelo de dominio explícito/selectivo**.
+Dirección aprobada en **CLINICAL-00** (ver [`ADR-0001`](docs/adr/ADR-0001-clinical-architecture.md), [`CLINICAL-02`](docs/architecture/CLINICAL-02_ESPECIFICACION_TECNICA_v1.0.md), [`CLINICAL-03`](docs/architecture/CLINICAL-03-TENANT-PREPARATION.md) y [`GEMINI.md`](GEMINI.md)): **Clean Architecture ligera**, operaciones organizadas por funcionalidad (**Vertical Slices**) y **modelo de dominio explícito/selectivo**.
 
 ```text
 Saas.Clinical.sln
+docs/contracts/proto/       # Contrato canónico gRPC Platform–Clinical v1
 src/
   Clinical.Domain/          # Reglas puras (Paciente, Expediente, Historia, Alergias, Antecedentes); 0 dependencias externas
-  Clinical.Application/     # Vertical Slices (Features/Patients, Features/ClinicalHistory); depende solo de Domain
-  Clinical.Infrastructure/  # EF Core 10, Npgsql, migraciones privadas, AES-256-GCM, resolvers multitenant
-  Clinical.Api/             # Composición de dependencias y endpoints técnicos /health/live, /health/ready
+  Clinical.Application/     # Vertical Slices (Patients, ClinicalHistory, Tenants/EnsureClinicalTenantReady); 0 paquetes
+  Clinical.Infrastructure/  # EF Core 10, Npgsql VerifyFull, migraciones privadas, AES-256-GCM, huella SHA-256, lock asesor
+  Clinical.Api/             # Composición, probes /health/* (8080) y transporte gRPC TLS interno (8093, opt-in)
 tests/
-  Clinical.UnitTests/       # Pruebas de dominio, validación, resolución de conexiones y cifrado AES-256-GCM
-  Clinical.IntegrationTests/# Pruebas HTTP, fronteras de arquitectura y aislamiento PostgreSQL 17 TLS (2 instancias)
+  Clinical.UnitTests/       # Pruebas de dominio, validación, vectores SHA-256, política TLS y manejo de errores
+  Clinical.IntegrationTests/# Pruebas HTTP, gRPC TLS real, arquitectura e integración PostgreSQL 17 TLS
 ```
 
 ## Requisitos técnicos
@@ -40,7 +44,7 @@ dotnet build Saas.Clinical.sln --configuration Release --no-restore
 dotnet test Saas.Clinical.sln --configuration Release --no-build --verbosity normal
 ```
 
-Las migraciones privadas viven en `src/Clinical.Infrastructure/Persistence/Migrations/` (esquema `clinical`) y **no** se ejecutan automáticamente al iniciar `Clinical.Api`. La herramienta local `dotnet-ef` (`10.0.15`) está fijada en [`.config/dotnet-tools.json`](.config/dotnet-tools.json).
+Las migraciones privadas viven en `src/Clinical.Infrastructure/Persistence/Migrations/` (esquema `clinical`) y **no** se ejecutan automáticamente al iniciar `Clinical.Api` (se aplican bajo demanda durante la preparación verificada `EnsureClinicalTenantReady`). La herramienta local `dotnet-ef` (`10.0.15`) está fijada en [`.config/dotnet-tools.json`](.config/dotnet-tools.json).
 
 Endpoints técnicos (`http://localhost:8080`):
 
@@ -68,9 +72,11 @@ El workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) separa estric
 - En `push` a `main`: ejecuta además `Publish image to GHCR` (`packages: write`) cargando la misma imagen validada, etiquetada con `${GITHUB_SHA}` (sin `latest`) y registrando su digest inmutable en `GITHUB_STEP_SUMMARY`.
 - La promoción declarativa hacia K3s/Argo CD pertenece exclusivamente a `saas-infra` (ver [`docs/engineering/GIT-CI-CD.md`](docs/engineering/GIT-CI-CD.md)).
 
-En `CLINICAL-02` quedan excluidos intencionalmente: endpoints públicos de negocio, JWT/autorización completa por objeto, asignaciones profesionales, consultas/notas clínicas, mediciones/preparaciones, gestión documental y fotografía (`PhotoDocumentId`), contrato gRPC definitivo Platform–Clinical, distribución de claves por Platform, activación de clínicas y cambios en Kubernetes/Argo CD/`saas-infra`.
+En `CLINICAL-03` quedan excluidos intencionalmente: endpoints públicos de negocio, JWT/autorización por objeto, `CLINICAL-04`, activación de clínicas, generación o rotación automática de claves desde Clinical y cambios en Platform, Identity, Kubernetes, CNPG o `saas-infra`.
 
 - Reglas persistentes: [`GEMINI.md`](GEMINI.md)
 - Decisión arquitectónica: [`docs/adr/ADR-0001-clinical-architecture.md`](docs/adr/ADR-0001-clinical-architecture.md)
 - Especificación técnica `CLINICAL-02`: [`docs/architecture/CLINICAL-02_ESPECIFICACION_TECNICA_v1.0.md`](docs/architecture/CLINICAL-02_ESPECIFICACION_TECNICA_v1.0.md)
+- Arquitectura `CLINICAL-03`: [`docs/architecture/CLINICAL-03-TENANT-PREPARATION.md`](docs/architecture/CLINICAL-03-TENANT-PREPARATION.md)
+- Contrato gRPC Platform–Clinical v1: [`docs/contracts/proto/platform_clinical/v1/platform_clinical.proto`](docs/contracts/proto/platform_clinical/v1/platform_clinical.proto)
 - Convenciones Git y CI/CD: [`docs/engineering/GIT-CI-CD.md`](docs/engineering/GIT-CI-CD.md)

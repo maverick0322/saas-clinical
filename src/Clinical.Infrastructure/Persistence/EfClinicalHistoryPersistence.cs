@@ -54,7 +54,6 @@ internal sealed class EfClinicalHistoryPersistence(
             logger,
             async ct =>
             {
-                using var keyScope = sessionFactory.CreateKeyScope(context.TenantId);
                 await using var session = await sessionFactory.OpenVerifiedSessionAsync(context.TenantId, ct);
 
                 var snapshot = await LoadConsistentSnapshotAsync(session.DbContext, context.TenantId, clinicalRecordId, ct);
@@ -64,12 +63,12 @@ internal sealed class EfClinicalHistoryPersistence(
                 }
 
                 var (historyRow, allergyRows, entryRows) = snapshot.Value;
-                var history = DecryptHistoryRow(context.TenantId, keyScope, historyRow);
+                var history = DecryptHistoryRow(context.TenantId, session.KeyScope, historyRow);
                 var allergies = allergyRows
-                    .Select(row => DecryptAllergyRow(context.TenantId, keyScope, row))
+                    .Select(row => DecryptAllergyRow(context.TenantId, session.KeyScope, row))
                     .ToArray();
                 var entries = entryRows
-                    .Select(row => DecryptMedicalHistoryEntryRow(context.TenantId, keyScope, row))
+                    .Select(row => DecryptMedicalHistoryEntryRow(context.TenantId, session.KeyScope, row))
                     .ToArray();
 
                 return new ClinicalHistoryDetails(history, allergies, entries);
@@ -96,10 +95,8 @@ internal sealed class EfClinicalHistoryPersistence(
             logger,
             async ct =>
             {
-                using var keyScope = sessionFactory.CreateKeyScope(context.TenantId);
-                var writeKey = keyScope.GetWriteKey();
-
                 await using var session = await sessionFactory.OpenVerifiedSessionAsync(context.TenantId, ct);
+                var writeKey = session.KeyScope.GetWriteKey();
                 return await ClinicalTransactionExecutor.ExecuteWriteTransactionAsync(
                     session.DbContext,
                     context.TenantId,
@@ -116,7 +113,7 @@ internal sealed class EfClinicalHistoryPersistence(
                             clinicalRecordId,
                             expectedConcurrencyStamp,
                             utcNow,
-                            keyScope,
+                            session.KeyScope,
                             session.DbContext,
                             txCt);
 
@@ -163,10 +160,8 @@ internal sealed class EfClinicalHistoryPersistence(
             logger,
             async ct =>
             {
-                using var keyScope = sessionFactory.CreateKeyScope(context.TenantId);
-                var writeKey = keyScope.GetWriteKey();
-
                 await using var session = await sessionFactory.OpenVerifiedSessionAsync(context.TenantId, ct);
+                var writeKey = session.KeyScope.GetWriteKey();
                 return await ClinicalTransactionExecutor.ExecuteWriteTransactionAsync(
                     session.DbContext,
                     context.TenantId,
@@ -183,7 +178,7 @@ internal sealed class EfClinicalHistoryPersistence(
                             clinicalRecordId,
                             expectedConcurrencyStamp,
                             utcNow,
-                            keyScope,
+                            session.KeyScope,
                             session.DbContext,
                             txCt);
 
@@ -233,10 +228,8 @@ internal sealed class EfClinicalHistoryPersistence(
             logger,
             async ct =>
             {
-                using var keyScope = sessionFactory.CreateKeyScope(context.TenantId);
-                var writeKey = keyScope.GetWriteKey();
-
                 await using var session = await sessionFactory.OpenVerifiedSessionAsync(context.TenantId, ct);
+                var writeKey = session.KeyScope.GetWriteKey();
                 return await ClinicalTransactionExecutor.ExecuteWriteTransactionAsync(
                     session.DbContext,
                     context.TenantId,
@@ -253,7 +246,7 @@ internal sealed class EfClinicalHistoryPersistence(
                             clinicalRecordId,
                             expectedHistoryConcurrencyStamp,
                             utcNow,
-                            keyScope,
+                            session.KeyScope,
                             session.DbContext,
                             txCt);
 
@@ -306,10 +299,8 @@ internal sealed class EfClinicalHistoryPersistence(
             logger,
             async ct =>
             {
-                using var keyScope = sessionFactory.CreateKeyScope(context.TenantId);
-                var writeKey = keyScope.GetWriteKey();
-
                 await using var session = await sessionFactory.OpenVerifiedSessionAsync(context.TenantId, ct);
+                var writeKey = session.KeyScope.GetWriteKey();
                 return await ClinicalTransactionExecutor.ExecuteWriteTransactionAsync(
                     session.DbContext,
                     context.TenantId,
@@ -326,7 +317,7 @@ internal sealed class EfClinicalHistoryPersistence(
                             clinicalRecordId,
                             expectedConcurrencyStamp: null,
                             utcNow,
-                            keyScope,
+                            session.KeyScope,
                             session.DbContext,
                             txCt);
 

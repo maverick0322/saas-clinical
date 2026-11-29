@@ -2,6 +2,7 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
 COPY global.json Directory.Build.props Directory.Packages.props ./
+COPY docs/contracts/proto/ docs/contracts/proto/
 COPY src/Clinical.Domain/Clinical.Domain.csproj src/Clinical.Domain/
 COPY src/Clinical.Application/Clinical.Application.csproj src/Clinical.Application/
 COPY src/Clinical.Infrastructure/Clinical.Infrastructure.csproj src/Clinical.Infrastructure/
