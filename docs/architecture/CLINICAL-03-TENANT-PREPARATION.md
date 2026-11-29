@@ -1,8 +1,8 @@
 # CLINICAL-03 — Preparación segura e idempotente de clínicas mediante gRPC
 
-**Estado:** Implementado y verificado localmente en `.NET 10` (`63/63` pruebas sobre **PostgreSQL 17 TLS** y servidor **gRPC HTTP/2 TLS** real)  
-**Contrato canónico:** [`docs/contracts/proto/platform_clinical/v1/platform_clinical.proto`](../contracts/proto/platform_clinical/v1/platform_clinical.proto)  
-**SHA-256 del `.proto`:** `a0943a7eb44ed53358261c0a4a99331d52838da510f57deaa7d76d400308b17a` (`1003` bytes, LF)
+- **Estado:** Implementado y verificado localmente en `.NET 10` (`63/63` pruebas sobre **PostgreSQL 17 TLS** y servidor **gRPC HTTP/2 TLS** real)
+- **Contrato canónico:** [`docs/contracts/proto/platform_clinical/v1/platform_clinical.proto`](../contracts/proto/platform_clinical/v1/platform_clinical.proto)
+- **SHA-256 del `.proto`:** `a0943a7eb44ed53358261c0a4a99331d52838da510f57deaa7d76d400308b17a` (`1003` bytes, LF)
 
 ---
 
