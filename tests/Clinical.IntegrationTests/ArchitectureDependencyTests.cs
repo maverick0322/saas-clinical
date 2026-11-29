@@ -18,6 +18,12 @@ public sealed class ArchitectureDependencyTests
         "RabbitMQ"
     ];
 
+    private static readonly string[] ForbiddenApiDirectPackagePrefixes =
+    [
+        "Microsoft.EntityFrameworkCore",
+        "Npgsql"
+    ];
+
     [Fact]
     public void ProductionProjects_MatchAllowedProjectReferenceGraph()
     {
@@ -50,6 +56,12 @@ public sealed class ArchitectureDependencyTests
         Assert.DoesNotContain(
             applicationPackages,
             package => HasForbiddenPrefix(package, ForbiddenDomainAndApplicationPrefixes));
+
+        var apiDoc = LoadProjectDocument(repoRoot, "Clinical.Api");
+        var apiPackages = GetPackageReferences(apiDoc);
+        Assert.DoesNotContain(
+            apiPackages,
+            package => HasForbiddenPrefix(package, ForbiddenApiDirectPackagePrefixes));
     }
 
     [Fact]
@@ -58,6 +70,7 @@ public sealed class ArchitectureDependencyTests
         var domainRefs = GetCompiledAssemblyReferences("Clinical.Domain");
         Assert.DoesNotContain(domainRefs, name => name.StartsWith("Clinical.", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(domainRefs, name => HasForbiddenPrefix(name, ForbiddenDomainAndApplicationPrefixes));
+        Assert.DoesNotContain(domainRefs, name => name.StartsWith("System.Security.Cryptography", StringComparison.OrdinalIgnoreCase));
 
         var applicationRefs = GetCompiledAssemblyReferences("Clinical.Application");
         Assert.DoesNotContain(applicationRefs, name => string.Equals(name, "Clinical.Api", StringComparison.OrdinalIgnoreCase));

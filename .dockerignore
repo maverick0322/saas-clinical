@@ -3,6 +3,7 @@
 .gitattributes
 .github
 .editorconfig
+.config
 .vs
 .vscode
 .idea
