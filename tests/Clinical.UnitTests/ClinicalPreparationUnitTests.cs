@@ -85,6 +85,55 @@ public sealed class ClinicalPreparationUnitTests
     }
 
     [Fact]
+    public async Task EnsureClinicalTenantReadyHandler_RejectsMismatchedResultFingerprintInConstantTime()
+    {
+        var tenantId = Guid.Parse("10000000-0000-7000-8000-000000000001");
+        var opId = Guid.CreateVersion7();
+        var infraRef = $"saas-tenant-databases/pg-{tenantId:N}@uid-1";
+        var expectedFp = ClinicalEncryptionKeyFingerprint.Compute(tenantId, 1, SharedVectorAesKey);
+
+        var mismatchedFp = (byte[])expectedFp.Clone();
+        mismatchedFp[0] ^= 0x01;
+
+        var preparer = new FixedResultTenantPreparer(new EnsureClinicalTenantReadyResult(
+            tenantId,
+            opId,
+            opId.ToString("D"),
+            infraRef,
+            "20261129072208_ExtendTenantMetadataForPreparation",
+            1u,
+            mismatchedFp));
+
+        var handler = new EnsureClinicalTenantReadyHandler(preparer);
+        var command = new EnsureClinicalTenantReadyCommand(
+            tenantId,
+            opId,
+            opId.ToString("D"),
+            infraRef,
+            1u,
+            expectedFp);
+
+        var ex = await Assert.ThrowsAsync<ClinicalApplicationException>(() =>
+            handler.HandleAsync(command, TestContext.Current.CancellationToken));
+
+        Assert.Equal(ClinicalErrorCode.PersistenceFailure, ex.ErrorCode);
+        Assert.Equal("CLINICAL_PREPARATION_VERIFICATION_FAILED", ex.StableErrorCode);
+
+        var matchingPreparer = new FixedResultTenantPreparer(new EnsureClinicalTenantReadyResult(
+            tenantId,
+            opId,
+            opId.ToString("D"),
+            infraRef,
+            "20261129072208_ExtendTenantMetadataForPreparation",
+            1u,
+            (byte[])expectedFp.Clone()));
+
+        var validHandler = new EnsureClinicalTenantReadyHandler(matchingPreparer);
+        var okResult = await validHandler.HandleAsync(command, TestContext.Current.CancellationToken);
+        Assert.True(ClinicalEncryptionKeyFingerprint.AreEqual(expectedFp, okResult.EncryptionKeyFingerprint));
+    }
+
+    [Fact]
     public void StandardDestinationPolicyAndTlsTrustResolver_EnforceDeterministicHostLegacyScopingAndSafeCaPaths()
     {
         var tenant1 = Guid.Parse("10000000-0000-7000-8000-000000000001");
@@ -166,5 +215,13 @@ public sealed class ClinicalPreparationUnitTests
             ValidatedTenantPreparationRequest request,
             CancellationToken cancellationToken) =>
             throw new NotSupportedException();
+    }
+
+    private sealed class FixedResultTenantPreparer(EnsureClinicalTenantReadyResult result) : IClinicalTenantPreparer
+    {
+        public Task<EnsureClinicalTenantReadyResult> EnsureReadyAsync(
+            ValidatedTenantPreparationRequest request,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(result);
     }
 }

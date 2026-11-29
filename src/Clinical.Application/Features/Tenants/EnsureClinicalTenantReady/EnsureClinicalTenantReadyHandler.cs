@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Clinical.Application.Common;
 
 namespace Clinical.Application.Features.Tenants.EnsureClinicalTenantReady;
@@ -133,7 +134,7 @@ public sealed class EnsureClinicalTenantReadyHandler(IClinicalTenantPreparer pre
             || !string.Equals(result.InfrastructureResourceRef, expected.InfrastructureRef.RawValue, StringComparison.Ordinal)
             || string.IsNullOrWhiteSpace(result.MigrationVersion)
             || result.EncryptionKeyVersion != expected.EncryptionKeyVersion
-            || result.EncryptionKeyFingerprint.Length != ExpectedFingerprintBytes)
+            || !HasMatchingFingerprint(result.EncryptionKeyFingerprint, expected.EncryptionKeyFingerprint))
         {
             throw new ClinicalApplicationException(
                 ClinicalErrorCode.PersistenceFailure,
@@ -141,4 +142,10 @@ public sealed class EnsureClinicalTenantReadyHandler(IClinicalTenantPreparer pre
                 "CLINICAL_PREPARATION_VERIFICATION_FAILED");
         }
     }
+
+    private static bool HasMatchingFingerprint(byte[]? actual, byte[] expected) =>
+        actual is not null
+        && actual.Length == ExpectedFingerprintBytes
+        && expected.Length == ExpectedFingerprintBytes
+        && CryptographicOperations.FixedTimeEquals(actual, expected);
 }

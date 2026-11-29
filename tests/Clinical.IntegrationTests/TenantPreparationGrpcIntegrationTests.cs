@@ -659,6 +659,131 @@ public sealed class TenantPreparationGrpcIntegrationTests(MultiTenantPostgreSqlF
         }
     }
 
+    [Fact]
+    public async Task TenantPreparation_RejectsUnknownFutureAndOutOfOrderMigrationHistory_PreservingDataAndMetadata()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var tenantId = Guid.CreateVersion7();
+        await using var pg = await fixture.StartEmptyTlsPostgresContainerAsync(tenantId, cancellationToken: ct);
+
+        var tempDir = Path.Combine(Path.GetTempPath(), $"clinical-mig-compat-{Guid.NewGuid():N}");
+        var connectionsDir = Path.Combine(tempDir, "connections");
+        var keysDir = Path.Combine(tempDir, "keys");
+        Directory.CreateDirectory(connectionsDir);
+        Directory.CreateDirectory(keysDir);
+
+        try
+        {
+            var keyBytes = RandomNumberGenerator.GetBytes(32);
+            var fp = ClinicalEncryptionKeyFingerprint.Compute(tenantId, 1, keyBytes);
+            File.WriteAllText(Path.Combine(connectionsDir, $"{tenantId:D}.connection"), pg.RequireConnectionString);
+            File.WriteAllText(Path.Combine(keysDir, $"{tenantId:D}.v1.key"), Convert.ToBase64String(keyBytes));
+
+            var allowMap = new Dictionary<Guid, (string Host, int Port)> { [tenantId] = (pg.Host, pg.Port) };
+            using var provider = fixture.BuildServiceProvider(connectionsDir, keysDir, destinationAllowList: allowMap);
+
+            var opId = Guid.CreateVersion7();
+            var infraRef = $"saas-tenant-databases/pg-{tenantId:N}@uid-compat-001";
+            var cmd = new EnsureClinicalTenantReadyCommand(tenantId, opId, opId.ToString("D"), infraRef, 1, fp);
+
+            await using (var scope = provider.CreateAsyncScope())
+            {
+                var handler = scope.ServiceProvider.GetRequiredService<EnsureClinicalTenantReadyHandler>();
+                var ready = await handler.HandleAsync(cmd, ct);
+                Assert.Contains("ExtendTenantMetadataForPreparation", ready.MigrationVersion, StringComparison.Ordinal);
+            }
+
+            Guid patientId;
+            await using (var writeScope = provider.CreateAsyncScope())
+            {
+                var register = writeScope.ServiceProvider.GetRequiredService<RegisterPatientHandler>();
+                var created = await register.HandleAsync(
+                    new TenantExecutionContext(tenantId, ActorId),
+                    new RegisterPatientCommand("Helena", "Vega", null, new DateOnly(1992, 6, 15), Curp: "VEGH920615MDFRRL02"),
+                    ct);
+                patientId = created.PatientId;
+            }
+
+            DateTimeOffset initialTimestamp;
+            await using (var dbCheck = fixture.CreateDbContext(pg.VerifyFullConnectionString))
+            {
+                var meta = await dbCheck.TenantMetadata.SingleAsync(ct);
+                initialTimestamp = meta.InitializedAtUtc;
+            }
+
+            // Inject unknown / future migration into history table
+            await using (var conn = new NpgsqlConnection(pg.VerifyFullConnectionString))
+            {
+                await conn.OpenAsync(ct);
+                await using var insertCmd = new NpgsqlCommand(
+                    """
+                    INSERT INTO clinical."__ef_migrations_history" ("MigrationId", "ProductVersion")
+                    VALUES ('20991231235959_FutureUnknownClinicalSchema', '10.0.0');
+                    """,
+                    conn);
+                await insertCmd.ExecuteNonQueryAsync(ct);
+            }
+
+            await using (var scope = provider.CreateAsyncScope())
+            {
+                var handler = scope.ServiceProvider.GetRequiredService<EnsureClinicalTenantReadyHandler>();
+                var futureEx = await Assert.ThrowsAsync<ClinicalApplicationException>(() => handler.HandleAsync(cmd, ct));
+                Assert.Equal(ClinicalErrorCode.PreconditionFailed, futureEx.ErrorCode);
+                Assert.Equal("CLINICAL_INCOMPATIBLE_MIGRATION_HISTORY", futureEx.StableErrorCode);
+
+                var rpcEx = ClinicalGrpcStatusMapper.ToRpcException(futureEx, NullLogger.Instance, ct);
+                Assert.Equal(StatusCode.FailedPrecondition, rpcEx.StatusCode);
+            }
+
+            // Remove future row, delete initial migration so remaining prefix is out-of-order/gapped
+            await using (var conn = new NpgsqlConnection(pg.VerifyFullConnectionString))
+            {
+                await conn.OpenAsync(ct);
+                await using var tamperCmd = new NpgsqlCommand(
+                    """
+                    DELETE FROM clinical."__ef_migrations_history"
+                    WHERE "MigrationId" IN ('20991231235959_FutureUnknownClinicalSchema', '20261129043333_InitialClinicalSchema');
+                    """,
+                    conn);
+                await tamperCmd.ExecuteNonQueryAsync(ct);
+            }
+
+            await using (var scope = provider.CreateAsyncScope())
+            {
+                var handler = scope.ServiceProvider.GetRequiredService<EnsureClinicalTenantReadyHandler>();
+                var incompatibleEx = await Assert.ThrowsAsync<ClinicalApplicationException>(() => handler.HandleAsync(cmd, ct));
+                Assert.Equal(ClinicalErrorCode.PreconditionFailed, incompatibleEx.ErrorCode);
+                Assert.Equal("CLINICAL_INCOMPATIBLE_MIGRATION_HISTORY", incompatibleEx.StableErrorCode);
+            }
+
+            // Confirm MigrateAsync did NOT run on the incompatible DB, metadata remained untouched, and clinical data is intact
+            await using (var dbVerify = fixture.CreateDbContext(pg.VerifyFullConnectionString))
+            {
+                var appliedAfter = (await dbVerify.Database.GetAppliedMigrationsAsync(ct)).ToArray();
+                Assert.Equal(["20261129072208_ExtendTenantMetadataForPreparation"], appliedAfter);
+
+                var metaAfter = await dbVerify.TenantMetadata.SingleAsync(ct);
+                Assert.Equal(initialTimestamp, metaAfter.InitializedAtUtc);
+                Assert.Equal(tenantId, metaAfter.TenantId);
+                Assert.Equal(infraRef, metaAfter.InfrastructureResourceRef);
+                Assert.Equal(opId, metaAfter.InitialProvisioningOperationId);
+                Assert.Equal(fp, metaAfter.EncryptionKeyFingerprint);
+            }
+
+            await using (var readScope = provider.CreateAsyncScope())
+            {
+                var getPatient = readScope.ServiceProvider.GetRequiredService<Application.Features.Patients.GetPatient.GetPatientHandler>();
+                var loaded = await getPatient.GetByIdAsync(new TenantExecutionContext(tenantId, ActorId), patientId, ct);
+                Assert.NotNull(loaded);
+                Assert.Equal("VEGH920615MDFRRL02", loaded.Curp);
+            }
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
     private static async Task<int> CountUserTablesAsync(string verifyFullConnStr, CancellationToken ct)
     {
         await using var conn = new NpgsqlConnection(verifyFullConnStr);

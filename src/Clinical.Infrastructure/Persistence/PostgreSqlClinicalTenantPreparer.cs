@@ -340,11 +340,59 @@ internal sealed class PostgreSqlClinicalTenantPreparer(
 
         ValidateBoundMetadataMatch(existingRow, request, keyVersion, computedFingerprint);
 
+        var knownMigrations = dbContext.Database.GetMigrations().ToArray();
+        var appliedMigrations = (await dbContext.Database.GetAppliedMigrationsAsync(cancellationToken)).ToArray();
+        EnsureAppliedHistoryCompatibleWithKnownMigrations(knownMigrations, appliedMigrations, request.TenantId);
+
         var pending = (await dbContext.Database.GetPendingMigrationsAsync(cancellationToken)).ToArray();
         if (pending.Length > 0)
         {
             await dbContext.Database.MigrateAsync(cancellationToken);
         }
+    }
+
+    private void EnsureAppliedHistoryCompatibleWithKnownMigrations(
+        IReadOnlyList<string> knownMigrations,
+        IReadOnlyList<string> appliedMigrations,
+        Guid tenantId)
+    {
+        if (IsValidOrderedPrefix(knownMigrations, appliedMigrations))
+        {
+            return;
+        }
+
+        logger.LogError(
+            "Clinical tenant preparation rejected incompatible migration history for TenantId={TenantId} (AppliedCount={AppliedCount}, KnownCount={KnownCount}).",
+            tenantId,
+            appliedMigrations.Count,
+            knownMigrations.Count);
+
+        throw new ClinicalApplicationException(
+            ClinicalErrorCode.PreconditionFailed,
+            "Target database has an incompatible or unknown migration history for this Clinical version.",
+            "CLINICAL_INCOMPATIBLE_MIGRATION_HISTORY");
+    }
+
+    private static bool IsValidOrderedPrefix(
+        IReadOnlyList<string> knownMigrations,
+        IReadOnlyList<string> appliedMigrations)
+    {
+        if (knownMigrations.Count == 0
+            || appliedMigrations.Count == 0
+            || appliedMigrations.Count > knownMigrations.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < appliedMigrations.Count; i++)
+        {
+            if (!string.Equals(appliedMigrations[i], knownMigrations[i], StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private void ValidateBoundMetadataMatch(
@@ -415,16 +463,22 @@ internal sealed class PostgreSqlClinicalTenantPreparer(
         byte[] computedFingerprint,
         CancellationToken cancellationToken)
     {
+        var knownMigrations = dbContext.Database.GetMigrations().ToArray();
         var pendingMigrations = (await dbContext.Database.GetPendingMigrationsAsync(cancellationToken)).ToArray();
         var appliedMigrations = (await dbContext.Database.GetAppliedMigrationsAsync(cancellationToken)).ToArray();
 
-        if (pendingMigrations.Length > 0 || appliedMigrations.Length == 0)
+        EnsureAppliedHistoryCompatibleWithKnownMigrations(knownMigrations, appliedMigrations, request.TenantId);
+
+        if (pendingMigrations.Length > 0
+            || knownMigrations.Length == 0
+            || appliedMigrations.Length != knownMigrations.Length)
         {
             logger.LogError(
-                "Clinical migration verification failed for TenantId={TenantId} (PendingCount={PendingCount}, AppliedCount={AppliedCount}).",
+                "Clinical migration verification failed for TenantId={TenantId} (PendingCount={PendingCount}, AppliedCount={AppliedCount}, KnownCount={KnownCount}).",
                 request.TenantId,
                 pendingMigrations.Length,
-                appliedMigrations.Length);
+                appliedMigrations.Length,
+                knownMigrations.Length);
             throw new ClinicalApplicationException(
                 ClinicalErrorCode.PersistenceFailure,
                 "Clinical migrations did not leave database in a verified up-to-date state.",
@@ -458,7 +512,7 @@ internal sealed class PostgreSqlClinicalTenantPreparer(
         }
 
         ValidateBoundMetadataMatch(metadataRow, request, keyVersion, computedFingerprint);
-        return appliedMigrations[^1];
+        return knownMigrations[^1];
     }
 
     private static async Task<TenantMetadataRow?> ReadExistingMetadataAsync(
