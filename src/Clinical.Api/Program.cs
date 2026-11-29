@@ -1,8 +1,11 @@
 using System.Text.Json;
+using Clinical.Infrastructure.DependencyInjection;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 
 var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddClinicalCore(builder.Configuration);
 
 builder.Services
     .AddHealthChecks()

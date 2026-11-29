@@ -1,0 +1,264 @@
+using Clinical.Domain.Common;
+
+namespace Clinical.Domain.ClinicalHistory;
+
+/// <summary>
+/// Common general clinical history header anchored 1:1 to a <see cref="ClinicalRecords.ClinicalRecord"/>.
+/// Does not load allergies or medical history collections by default.
+/// </summary>
+public sealed class ClinicalHistory
+{
+    private ClinicalHistory(
+        Guid clinicalRecordId,
+        BloodType? bloodType,
+        DateTimeOffset? bloodTypeRecordedAt,
+        Guid? bloodTypeRecordedBy,
+        bool? noKnownAllergies,
+        DateTimeOffset? noKnownAllergiesRecordedAt,
+        Guid? noKnownAllergiesRecordedBy,
+        DateTimeOffset createdAt,
+        Guid createdBy,
+        DateTimeOffset? updatedAt,
+        Guid? updatedBy,
+        Guid concurrencyStamp)
+    {
+        ClinicalRecordId = clinicalRecordId;
+        BloodType = bloodType;
+        BloodTypeRecordedAt = bloodTypeRecordedAt;
+        BloodTypeRecordedBy = bloodTypeRecordedBy;
+        NoKnownAllergies = noKnownAllergies;
+        NoKnownAllergiesRecordedAt = noKnownAllergiesRecordedAt;
+        NoKnownAllergiesRecordedBy = noKnownAllergiesRecordedBy;
+        CreatedAt = createdAt;
+        CreatedBy = createdBy;
+        UpdatedAt = updatedAt;
+        UpdatedBy = updatedBy;
+        ConcurrencyStamp = concurrencyStamp;
+    }
+
+    public Guid ClinicalRecordId { get; }
+    public BloodType? BloodType { get; private set; }
+    public DateTimeOffset? BloodTypeRecordedAt { get; private set; }
+    public Guid? BloodTypeRecordedBy { get; private set; }
+    public bool? NoKnownAllergies { get; private set; }
+    public DateTimeOffset? NoKnownAllergiesRecordedAt { get; private set; }
+    public Guid? NoKnownAllergiesRecordedBy { get; private set; }
+    public DateTimeOffset CreatedAt { get; }
+    public Guid CreatedBy { get; }
+    public DateTimeOffset? UpdatedAt { get; private set; }
+    public Guid? UpdatedBy { get; private set; }
+    public Guid ConcurrencyStamp { get; private set; }
+
+    public static ClinicalHistory Create(
+        Guid clinicalRecordId,
+        DateTimeOffset utcNow,
+        Guid createdBy,
+        Guid concurrencyStamp)
+    {
+        DomainTextValidation.RequireNonEmptyGuid(clinicalRecordId, "INVALID_CLINICAL_RECORD_ID", "ClinicalRecordId");
+        DomainTextValidation.RequireNonEmptyGuid(createdBy, "INVALID_ACTOR_ID", "CreatedBy");
+        DomainTextValidation.RequireNonEmptyGuid(concurrencyStamp, "INVALID_CONCURRENCY_STAMP", "ConcurrencyStamp");
+
+        return new ClinicalHistory(
+            clinicalRecordId,
+            bloodType: null,
+            bloodTypeRecordedAt: null,
+            bloodTypeRecordedBy: null,
+            noKnownAllergies: null,
+            noKnownAllergiesRecordedAt: null,
+            noKnownAllergiesRecordedBy: null,
+            ClinicalClock.NormalizeUtc(utcNow),
+            createdBy,
+            updatedAt: null,
+            updatedBy: null,
+            concurrencyStamp);
+    }
+
+    public static ClinicalHistory Rehydrate(
+        Guid clinicalRecordId,
+        BloodType? bloodType,
+        DateTimeOffset? bloodTypeRecordedAt,
+        Guid? bloodTypeRecordedBy,
+        bool? noKnownAllergies,
+        DateTimeOffset? noKnownAllergiesRecordedAt,
+        Guid? noKnownAllergiesRecordedBy,
+        DateTimeOffset createdAt,
+        Guid createdBy,
+        DateTimeOffset? updatedAt,
+        Guid? updatedBy,
+        Guid concurrencyStamp)
+    {
+        DomainTextValidation.RequireNonEmptyGuid(clinicalRecordId, "INVALID_CLINICAL_RECORD_ID", "ClinicalRecordId");
+        DomainTextValidation.RequireNonEmptyGuid(createdBy, "INVALID_ACTOR_ID", "CreatedBy");
+        DomainTextValidation.RequireNonEmptyGuid(concurrencyStamp, "INVALID_CONCURRENCY_STAMP", "ConcurrencyStamp");
+
+        if (bloodType.HasValue && !Enum.IsDefined(bloodType.Value))
+        {
+            throw new ClinicalDomainException("INVALID_BLOOD_TYPE", "Blood type value is not supported.");
+        }
+
+        if (bloodTypeRecordedAt.HasValue != bloodTypeRecordedBy.HasValue)
+        {
+            throw new ClinicalDomainException("INVALID_BLOOD_TYPE_TRACEABILITY", "BloodTypeRecordedAt and BloodTypeRecordedBy must be provided together.");
+        }
+
+        if (bloodTypeRecordedBy.HasValue && bloodTypeRecordedBy.Value == Guid.Empty)
+        {
+            throw new ClinicalDomainException("INVALID_ACTOR_ID", "BloodTypeRecordedBy cannot be empty.");
+        }
+
+        if (noKnownAllergies == false)
+        {
+            throw new ClinicalDomainException("INVALID_NO_KNOWN_ALLERGIES", "NoKnownAllergies cannot be false; use null when absent.");
+        }
+
+        if (noKnownAllergiesRecordedAt.HasValue != noKnownAllergiesRecordedBy.HasValue)
+        {
+            throw new ClinicalDomainException("INVALID_ALLERGY_DECLARATION_TRACEABILITY", "NoKnownAllergiesRecordedAt and NoKnownAllergiesRecordedBy must be provided together.");
+        }
+
+        if (noKnownAllergies == true && !noKnownAllergiesRecordedAt.HasValue)
+        {
+            throw new ClinicalDomainException("INVALID_ALLERGY_DECLARATION_TRACEABILITY", "NoKnownAllergies declaration requires timestamp and actor.");
+        }
+
+        if (noKnownAllergies is null && noKnownAllergiesRecordedAt.HasValue)
+        {
+            throw new ClinicalDomainException("INVALID_ALLERGY_DECLARATION_TRACEABILITY", "Declaration traceability cannot exist without an active declaration.");
+        }
+
+        if (noKnownAllergiesRecordedBy.HasValue && noKnownAllergiesRecordedBy.Value == Guid.Empty)
+        {
+            throw new ClinicalDomainException("INVALID_ACTOR_ID", "NoKnownAllergiesRecordedBy cannot be empty.");
+        }
+
+        var nCreatedAt = ClinicalClock.NormalizeUtc(createdAt);
+        DateTimeOffset? nUpdatedAt = updatedAt.HasValue ? ClinicalClock.NormalizeUtc(updatedAt.Value) : null;
+
+        if (nUpdatedAt.HasValue != updatedBy.HasValue)
+        {
+            throw new ClinicalDomainException("INVALID_AUDIT_METADATA", "UpdatedAt and UpdatedBy must be provided together.");
+        }
+
+        if (nUpdatedAt.HasValue && nUpdatedAt.Value < nCreatedAt)
+        {
+            throw new ClinicalDomainException("INVALID_UPDATE_TIMESTAMP", "Updated timestamp cannot precede creation timestamp.");
+        }
+
+        if (updatedBy.HasValue && updatedBy.Value == Guid.Empty)
+        {
+            throw new ClinicalDomainException("INVALID_ACTOR_ID", "UpdatedBy cannot be empty.");
+        }
+
+        return new ClinicalHistory(
+            clinicalRecordId,
+            bloodType,
+            bloodTypeRecordedAt.HasValue ? ClinicalClock.NormalizeUtc(bloodTypeRecordedAt.Value) : null,
+            bloodTypeRecordedBy,
+            noKnownAllergies,
+            noKnownAllergiesRecordedAt.HasValue ? ClinicalClock.NormalizeUtc(noKnownAllergiesRecordedAt.Value) : null,
+            noKnownAllergiesRecordedBy,
+            nCreatedAt,
+            createdBy,
+            nUpdatedAt,
+            updatedBy,
+            concurrencyStamp);
+    }
+
+    public void RecordBloodType(
+        BloodType? bloodType,
+        DateTimeOffset utcNow,
+        Guid recordedBy,
+        Guid newConcurrencyStamp)
+    {
+        if (bloodType.HasValue && !Enum.IsDefined(bloodType.Value))
+        {
+            throw new ClinicalDomainException("INVALID_BLOOD_TYPE", "Blood type value is not supported.");
+        }
+
+        var normalizedNow = NormalizeAndValidateMutationTimestamp(utcNow, recordedBy, newConcurrencyStamp);
+
+        BloodType = bloodType;
+        BloodTypeRecordedAt = normalizedNow;
+        BloodTypeRecordedBy = recordedBy;
+        UpdatedAt = normalizedNow;
+        UpdatedBy = recordedBy;
+        ConcurrencyStamp = newConcurrencyStamp;
+    }
+
+    public void DeclareNoKnownAllergies(
+        int existingAllergyCount,
+        DateTimeOffset utcNow,
+        Guid declaredBy,
+        Guid newConcurrencyStamp)
+    {
+        if (existingAllergyCount < 0)
+        {
+            throw new ClinicalDomainException("INVALID_ALLERGY_COUNT", "Allergy count cannot be negative.");
+        }
+
+        if (existingAllergyCount > 0)
+        {
+            throw new ClinicalDomainException(
+                "ALLERGIES_ALREADY_RECORDED",
+                "Cannot declare no known allergies when recorded allergies already exist.");
+        }
+
+        var normalizedNow = NormalizeAndValidateMutationTimestamp(utcNow, declaredBy, newConcurrencyStamp);
+
+        NoKnownAllergies = true;
+        NoKnownAllergiesRecordedAt = normalizedNow;
+        NoKnownAllergiesRecordedBy = declaredBy;
+        UpdatedAt = normalizedNow;
+        UpdatedBy = declaredBy;
+        ConcurrencyStamp = newConcurrencyStamp;
+    }
+
+    public void TouchForNewAllergy(
+        DateTimeOffset utcNow,
+        Guid recordedBy,
+        Guid newConcurrencyStamp)
+    {
+        var normalizedNow = NormalizeAndValidateMutationTimestamp(utcNow, recordedBy, newConcurrencyStamp);
+
+        if (NoKnownAllergies == true)
+        {
+            NoKnownAllergies = null;
+            NoKnownAllergiesRecordedAt = null;
+            NoKnownAllergiesRecordedBy = null;
+        }
+
+        UpdatedAt = normalizedNow;
+        UpdatedBy = recordedBy;
+        ConcurrencyStamp = newConcurrencyStamp;
+    }
+
+    public AllergyStatus ResolveAllergyStatus(int recordedAllergyCount)
+    {
+        if (recordedAllergyCount > 0)
+        {
+            return AllergyStatus.HasRecordedAllergies;
+        }
+
+        return NoKnownAllergies == true
+            ? AllergyStatus.NoKnownAllergies
+            : AllergyStatus.Unknown;
+    }
+
+    private DateTimeOffset NormalizeAndValidateMutationTimestamp(
+        DateTimeOffset utcNow,
+        Guid actorAccountId,
+        Guid newConcurrencyStamp)
+    {
+        DomainTextValidation.RequireNonEmptyGuid(actorAccountId, "INVALID_ACTOR_ID", "ActorAccountId");
+        DomainTextValidation.RequireNonEmptyGuid(newConcurrencyStamp, "INVALID_CONCURRENCY_STAMP", "ConcurrencyStamp");
+
+        var normalizedNow = ClinicalClock.NormalizeUtc(utcNow);
+        if (normalizedNow < CreatedAt)
+        {
+            throw new ClinicalDomainException("INVALID_UPDATE_TIMESTAMP", "Updated timestamp cannot precede creation timestamp.");
+        }
+
+        return normalizedNow;
+    }
+}
