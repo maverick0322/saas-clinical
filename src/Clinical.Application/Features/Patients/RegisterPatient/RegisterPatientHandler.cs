@@ -27,12 +27,28 @@ public sealed record PatientAddressInput(
     string? Municipality = null,
     string? State = null,
     string? PostalCode = null,
-    string? Country = null);
+    string? Country = null)
+{
+    internal PatientAddress? ToDomain() =>
+        PatientAddress.Create(
+            Street,
+            ExteriorNumber,
+            InteriorNumber,
+            Neighborhood,
+            Municipality,
+            State,
+            PostalCode,
+            Country);
+}
 
 public sealed record EmergencyContactInput(
     string? Name = null,
     string? Relationship = null,
-    string? Phone = null);
+    string? Phone = null)
+{
+    internal EmergencyContact? ToDomain() =>
+        EmergencyContact.Create(Name, Relationship, Phone);
+}
 
 public sealed record RegisterPatientResult(
     Guid PatientId,
@@ -54,24 +70,8 @@ public sealed class RegisterPatientHandler(
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(command);
 
-        var address = command.Address is null
-            ? null
-            : PatientAddress.Create(
-                command.Address.Street,
-                command.Address.ExteriorNumber,
-                command.Address.InteriorNumber,
-                command.Address.Neighborhood,
-                command.Address.Municipality,
-                command.Address.State,
-                command.Address.PostalCode,
-                command.Address.Country);
-
-        var emergencyContact = command.EmergencyContact is null
-            ? null
-            : EmergencyContact.Create(
-                command.EmergencyContact.Name,
-                command.EmergencyContact.Relationship,
-                command.EmergencyContact.Phone);
+        var address = command.Address?.ToDomain();
+        var emergencyContact = command.EmergencyContact?.ToDomain();
 
         var nowUtc = timeProvider.GetUtcNow();
         var patientId = Guid.CreateVersion7();

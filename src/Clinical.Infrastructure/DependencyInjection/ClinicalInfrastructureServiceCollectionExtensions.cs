@@ -51,6 +51,7 @@ public static class ClinicalInfrastructureServiceCollectionExtensions
         services.AddSingleton<ITenantConnectionResolver, FileSystemTenantConnectionResolver>();
         services.AddSingleton<ITenantKeyResolver, FileSystemTenantKeyResolver>();
         services.AddSingleton<AesGcmFieldEncryptor>();
+        services.AddSingleton<ClinicalFieldProtector>();
         services.AddSingleton<TenantDatabaseSessionFactory>();
 
         services.AddScoped<IPatientPersistence, EfPatientPersistence>();

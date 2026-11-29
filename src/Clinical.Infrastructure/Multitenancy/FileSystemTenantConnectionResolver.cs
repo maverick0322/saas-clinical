@@ -1,4 +1,6 @@
 using Clinical.Application.Common;
+using Clinical.Infrastructure.Security;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Npgsql;
 
@@ -14,7 +16,8 @@ internal interface ITenantConnectionResolver
 /// using strict fail-closed validation and zero fallbacks.
 /// </summary>
 internal sealed class FileSystemTenantConnectionResolver(
-    IOptions<TenantDatabasesOptions> options) : ITenantConnectionResolver
+    IOptions<TenantDatabasesOptions> options,
+    ILogger<FileSystemTenantConnectionResolver>? logger = null) : ITenantConnectionResolver
 {
     public const string RequiredDatabaseName = "clinical";
     public const string RequiredUsername = "clinical_owner";
@@ -22,88 +25,31 @@ internal sealed class FileSystemTenantConnectionResolver(
 
     public string ResolveConnectionString(Guid tenantId)
     {
-        if (tenantId == Guid.Empty)
-        {
-            throw new ClinicalApplicationException(
-                ClinicalErrorCode.TenantConnectionUnavailable,
-                "Tenant identifier cannot be empty when resolving database connection.");
-        }
-
-        var configuredDir = options.Value.SecretsDirectory;
-        if (string.IsNullOrWhiteSpace(configuredDir))
-        {
-            throw new ClinicalApplicationException(
-                ClinicalErrorCode.TenantConnectionUnavailable,
-                "Tenant connection directory is not configured.");
-        }
-
-        string baseDirectory;
-        try
-        {
-            baseDirectory = Path.GetFullPath(configuredDir.Trim());
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            throw new ClinicalApplicationException(
-                ClinicalErrorCode.TenantConnectionUnavailable,
-                "Tenant connection directory configuration is invalid.");
-        }
-
-        if (!Directory.Exists(baseDirectory))
-        {
-            throw new ClinicalApplicationException(
-                ClinicalErrorCode.TenantConnectionUnavailable,
-                "Tenant connection directory does not exist.");
-        }
-
-        var expectedFileName = $"{tenantId:D}.connection";
-        var fullFilePath = Path.GetFullPath(Path.Combine(baseDirectory, expectedFileName));
-        var normalizedBasePrefix = baseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-            + Path.DirectorySeparatorChar;
-
-        if (!fullFilePath.StartsWith(normalizedBasePrefix, StringComparison.Ordinal))
-        {
-            throw new ClinicalApplicationException(
-                ClinicalErrorCode.TenantConnectionUnavailable,
-                "Resolved connection path escaped configured directory.");
-        }
-
-        if (!File.Exists(fullFilePath))
-        {
-            throw new ClinicalApplicationException(
-                ClinicalErrorCode.TenantConnectionUnavailable,
-                "Connection file for the requested tenant was not found.");
-        }
-
-        string rawConnectionString;
-        try
-        {
-            rawConnectionString = File.ReadAllText(fullFilePath).Trim();
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            throw new ClinicalApplicationException(
-                ClinicalErrorCode.TenantConnectionUnavailable,
-                "Connection file for the requested tenant could not be read.",
-                ex);
-        }
-
-        if (string.IsNullOrWhiteSpace(rawConnectionString))
-        {
-            throw new ClinicalApplicationException(
-                ClinicalErrorCode.TenantConnectionUnavailable,
-                "Connection file for the requested tenant is empty.");
-        }
+        var rawConnectionString = TenantSecretFileReader.ReadRequiredSecret(
+            tenantId,
+            options.Value.SecretsDirectory,
+            $"{tenantId:D}.connection",
+            ClinicalErrorCode.TenantConnectionUnavailable,
+            "Tenant database connection",
+            logger);
 
         return ValidateAndNormalizeConnectionString(rawConnectionString);
     }
 
     internal static string ValidateAndNormalizeConnectionString(string rawConnectionString)
     {
-        NpgsqlConnectionStringBuilder builder;
+        var builder = ParseConnectionString(rawConnectionString);
+        ValidateSecurityRequirements(builder);
+        ApplyBoundedTimeouts(builder);
+        builder.PersistSecurityInfo = false;
+        return builder.ConnectionString;
+    }
+
+    private static NpgsqlConnectionStringBuilder ParseConnectionString(string rawConnectionString)
+    {
         try
         {
-            builder = new NpgsqlConnectionStringBuilder(rawConnectionString);
+            return new NpgsqlConnectionStringBuilder(rawConnectionString);
         }
         catch (Exception ex) when (ex is ArgumentException or FormatException or KeyNotFoundException)
         {
@@ -111,7 +57,10 @@ internal sealed class FileSystemTenantConnectionResolver(
                 ClinicalErrorCode.TenantConnectionUnavailable,
                 "Tenant database connection string format is invalid.");
         }
+    }
 
+    private static void ValidateSecurityRequirements(NpgsqlConnectionStringBuilder builder)
+    {
         if (string.IsNullOrWhiteSpace(builder.Host))
         {
             throw new ClinicalApplicationException(
@@ -146,7 +95,10 @@ internal sealed class FileSystemTenantConnectionResolver(
                 ClinicalErrorCode.TenantConnectionUnavailable,
                 "Tenant database connection string must require TLS (SslMode=Require or stronger).");
         }
+    }
 
+    private static void ApplyBoundedTimeouts(NpgsqlConnectionStringBuilder builder)
+    {
         if (builder.Timeout <= 0 || builder.Timeout > MaxBoundedTimeoutSeconds)
         {
             builder.Timeout = 5;
@@ -156,8 +108,5 @@ internal sealed class FileSystemTenantConnectionResolver(
         {
             builder.CommandTimeout = 15;
         }
-
-        builder.PersistSecurityInfo = false;
-        return builder.ConnectionString;
     }
 }

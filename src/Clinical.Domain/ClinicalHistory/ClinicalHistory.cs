@@ -92,63 +92,12 @@ public sealed class ClinicalHistory
         DomainTextValidation.RequireNonEmptyGuid(createdBy, "INVALID_ACTOR_ID", "CreatedBy");
         DomainTextValidation.RequireNonEmptyGuid(concurrencyStamp, "INVALID_CONCURRENCY_STAMP", "ConcurrencyStamp");
 
-        if (bloodType.HasValue && !Enum.IsDefined(bloodType.Value))
-        {
-            throw new ClinicalDomainException("INVALID_BLOOD_TYPE", "Blood type value is not supported.");
-        }
-
-        if (bloodTypeRecordedAt.HasValue != bloodTypeRecordedBy.HasValue)
-        {
-            throw new ClinicalDomainException("INVALID_BLOOD_TYPE_TRACEABILITY", "BloodTypeRecordedAt and BloodTypeRecordedBy must be provided together.");
-        }
-
-        if (bloodTypeRecordedBy.HasValue && bloodTypeRecordedBy.Value == Guid.Empty)
-        {
-            throw new ClinicalDomainException("INVALID_ACTOR_ID", "BloodTypeRecordedBy cannot be empty.");
-        }
-
-        if (noKnownAllergies == false)
-        {
-            throw new ClinicalDomainException("INVALID_NO_KNOWN_ALLERGIES", "NoKnownAllergies cannot be false; use null when absent.");
-        }
-
-        if (noKnownAllergiesRecordedAt.HasValue != noKnownAllergiesRecordedBy.HasValue)
-        {
-            throw new ClinicalDomainException("INVALID_ALLERGY_DECLARATION_TRACEABILITY", "NoKnownAllergiesRecordedAt and NoKnownAllergiesRecordedBy must be provided together.");
-        }
-
-        if (noKnownAllergies == true && !noKnownAllergiesRecordedAt.HasValue)
-        {
-            throw new ClinicalDomainException("INVALID_ALLERGY_DECLARATION_TRACEABILITY", "NoKnownAllergies declaration requires timestamp and actor.");
-        }
-
-        if (noKnownAllergies is null && noKnownAllergiesRecordedAt.HasValue)
-        {
-            throw new ClinicalDomainException("INVALID_ALLERGY_DECLARATION_TRACEABILITY", "Declaration traceability cannot exist without an active declaration.");
-        }
-
-        if (noKnownAllergiesRecordedBy.HasValue && noKnownAllergiesRecordedBy.Value == Guid.Empty)
-        {
-            throw new ClinicalDomainException("INVALID_ACTOR_ID", "NoKnownAllergiesRecordedBy cannot be empty.");
-        }
+        ValidateBloodTypeTraceability(bloodType, bloodTypeRecordedAt, bloodTypeRecordedBy);
+        ValidateAllergyDeclarationTraceability(noKnownAllergies, noKnownAllergiesRecordedAt, noKnownAllergiesRecordedBy);
 
         var nCreatedAt = ClinicalClock.NormalizeUtc(createdAt);
-        DateTimeOffset? nUpdatedAt = updatedAt.HasValue ? ClinicalClock.NormalizeUtc(updatedAt.Value) : null;
-
-        if (nUpdatedAt.HasValue != updatedBy.HasValue)
-        {
-            throw new ClinicalDomainException("INVALID_AUDIT_METADATA", "UpdatedAt and UpdatedBy must be provided together.");
-        }
-
-        if (nUpdatedAt.HasValue && nUpdatedAt.Value < nCreatedAt)
-        {
-            throw new ClinicalDomainException("INVALID_UPDATE_TIMESTAMP", "Updated timestamp cannot precede creation timestamp.");
-        }
-
-        if (updatedBy.HasValue && updatedBy.Value == Guid.Empty)
-        {
-            throw new ClinicalDomainException("INVALID_ACTOR_ID", "UpdatedBy cannot be empty.");
-        }
+        var nUpdatedAt = updatedAt.HasValue ? ClinicalClock.NormalizeUtc(updatedAt.Value) : (DateTimeOffset?)null;
+        ValidateAuditPair(nCreatedAt, nUpdatedAt, updatedBy);
 
         return new ClinicalHistory(
             clinicalRecordId,
@@ -163,6 +112,79 @@ public sealed class ClinicalHistory
             nUpdatedAt,
             updatedBy,
             concurrencyStamp);
+    }
+
+    private static void ValidateBloodTypeTraceability(
+        BloodType? bloodType,
+        DateTimeOffset? bloodTypeRecordedAt,
+        Guid? bloodTypeRecordedBy)
+    {
+        if (bloodType.HasValue && !Enum.IsDefined(bloodType.Value))
+        {
+            throw new ClinicalDomainException("INVALID_BLOOD_TYPE", "Blood type value is not supported.");
+        }
+
+        if (bloodTypeRecordedAt.HasValue != bloodTypeRecordedBy.HasValue)
+        {
+            throw new ClinicalDomainException("INVALID_BLOOD_TYPE_TRACEABILITY", "BloodTypeRecordedAt and BloodTypeRecordedBy must be provided together.");
+        }
+
+        if (bloodTypeRecordedBy.HasValue && bloodTypeRecordedBy.Value == Guid.Empty)
+        {
+            throw new ClinicalDomainException("INVALID_ACTOR_ID", "BloodTypeRecordedBy cannot be empty.");
+        }
+    }
+
+    private static void ValidateAllergyDeclarationTraceability(
+        bool? noKnownAllergies,
+        DateTimeOffset? recordedAt,
+        Guid? recordedBy)
+    {
+        if (noKnownAllergies == false)
+        {
+            throw new ClinicalDomainException("INVALID_NO_KNOWN_ALLERGIES", "NoKnownAllergies cannot be false; use null when absent.");
+        }
+
+        if (recordedAt.HasValue != recordedBy.HasValue)
+        {
+            throw new ClinicalDomainException("INVALID_ALLERGY_DECLARATION_TRACEABILITY", "NoKnownAllergiesRecordedAt and NoKnownAllergiesRecordedBy must be provided together.");
+        }
+
+        if (noKnownAllergies == true && !recordedAt.HasValue)
+        {
+            throw new ClinicalDomainException("INVALID_ALLERGY_DECLARATION_TRACEABILITY", "NoKnownAllergies declaration requires timestamp and actor.");
+        }
+
+        if (noKnownAllergies is null && recordedAt.HasValue)
+        {
+            throw new ClinicalDomainException("INVALID_ALLERGY_DECLARATION_TRACEABILITY", "Declaration traceability cannot exist without an active declaration.");
+        }
+
+        if (recordedBy.HasValue && recordedBy.Value == Guid.Empty)
+        {
+            throw new ClinicalDomainException("INVALID_ACTOR_ID", "NoKnownAllergiesRecordedBy cannot be empty.");
+        }
+    }
+
+    private static void ValidateAuditPair(
+        DateTimeOffset createdAt,
+        DateTimeOffset? updatedAt,
+        Guid? updatedBy)
+    {
+        if (updatedAt.HasValue != updatedBy.HasValue)
+        {
+            throw new ClinicalDomainException("INVALID_AUDIT_METADATA", "UpdatedAt and UpdatedBy must be provided together.");
+        }
+
+        if (updatedAt.HasValue && updatedAt.Value < createdAt)
+        {
+            throw new ClinicalDomainException("INVALID_UPDATE_TIMESTAMP", "Updated timestamp cannot precede creation timestamp.");
+        }
+
+        if (updatedBy.HasValue && updatedBy.Value == Guid.Empty)
+        {
+            throw new ClinicalDomainException("INVALID_ACTOR_ID", "UpdatedBy cannot be empty.");
+        }
     }
 
     public void RecordBloodType(

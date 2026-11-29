@@ -8,6 +8,7 @@ using Clinical.Application.Features.Patients.RegisterPatient;
 using Clinical.Domain.ClinicalHistory;
 using Clinical.Domain.Common;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using Xunit;
 
 namespace Clinical.IntegrationTests;
@@ -175,5 +176,106 @@ public sealed class ClinicalHistoryIntegrationTests(MultiTenantPostgreSqlFixture
 
         var view = await getHistory.HandleAsync(ctx, new GetClinicalHistoryQuery(patient.ClinicalRecordId), ct);
         Assert.False(view.NoKnownAllergies == true && view.Allergies.Count > 0);
+    }
+
+    [Fact]
+    public async Task GetClinicalHistory_ConcurrentWithAddAllergy_NeverObservesContradictoryState_AndDoesNotBlockOnRowLocks()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await fixture.ResetClinicalDataAsync(ct);
+
+        using var provider = fixture.BuildServiceProvider();
+        var ctx = new TenantExecutionContext(fixture.Tenant1Id, Actor1);
+
+        // Part 1: verify REPEATABLE READ READ ONLY snapshot read is not blocked by an active FOR UPDATE writer lock.
+        Guid lockedRecordId;
+        await using (var setupScope = provider.CreateAsyncScope())
+        {
+            var register = setupScope.ServiceProvider.GetRequiredService<RegisterPatientHandler>();
+            var declareNoAllergies = setupScope.ServiceProvider.GetRequiredService<DeclareNoKnownAllergiesHandler>();
+            var p = await register.HandleAsync(ctx, new RegisterPatientCommand("Lucia", "Mendoza", null, new DateOnly(1995, 6, 20)), ct);
+            lockedRecordId = p.ClinicalRecordId;
+            await declareNoAllergies.HandleAsync(ctx, new DeclareNoKnownAllergiesCommand(lockedRecordId), ct);
+        }
+
+        await using (var lockConn = new NpgsqlConnection(fixture.Tenant1ConnectionString))
+        {
+            await lockConn.OpenAsync(ct);
+            await using var lockTx = await lockConn.BeginTransactionAsync(ct);
+            await using var lockCmd = new NpgsqlCommand(
+                "SELECT id FROM clinical.clinical_records WHERE id = @id FOR UPDATE;",
+                lockConn,
+                lockTx);
+            lockCmd.Parameters.AddWithValue("id", lockedRecordId);
+            _ = await lockCmd.ExecuteScalarAsync(ct);
+
+            await using var readerScope = provider.CreateAsyncScope();
+            var getHistory = readerScope.ServiceProvider.GetRequiredService<GetClinicalHistoryHandler>();
+            var nonBlockedView = await getHistory
+                .HandleAsync(ctx, new GetClinicalHistoryQuery(lockedRecordId), ct)
+                .WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+            Assert.Equal(AllergyStatus.NoKnownAllergies, nonBlockedView.AllergyStatus);
+            await lockTx.RollbackAsync(ct);
+        }
+
+        // Part 2: concurrent readers against AddAllergy writers never observe NoKnownAllergies=true with Allergies>0.
+        for (var trial = 0; trial < 12; trial++)
+        {
+            Guid recordId;
+            await using (var setupScope = provider.CreateAsyncScope())
+            {
+                var register = setupScope.ServiceProvider.GetRequiredService<RegisterPatientHandler>();
+                var declareNoAllergies = setupScope.ServiceProvider.GetRequiredService<DeclareNoKnownAllergiesHandler>();
+                var p = await register.HandleAsync(ctx, new RegisterPatientCommand($"Snapshot{trial}", "Prueba", null, new DateOnly(1990, 1, 1 + trial)), ct);
+                recordId = p.ClinicalRecordId;
+                await declareNoAllergies.HandleAsync(ctx, new DeclareNoKnownAllergiesCommand(recordId), ct);
+            }
+
+            using var barrier = new CountdownEvent(4);
+            var writerCompleted = 0;
+
+            var writerTask = Task.Run(async () =>
+            {
+                await using var scope = provider.CreateAsyncScope();
+                var addAllergy = scope.ServiceProvider.GetRequiredService<AddAllergyHandler>();
+                barrier.Signal();
+                barrier.Wait(ct);
+
+                await addAllergy.HandleAsync(
+                    ctx,
+                    new AddAllergyCommand(recordId, "Amoxicilina", "Urticaria", AllergySeverity.Moderate, ClinicalInformationSource.ProfessionalRecorded),
+                    ct);
+                Volatile.Write(ref writerCompleted, 1);
+            }, ct);
+
+            var readerTasks = Enumerable.Range(0, 3).Select(_ => Task.Run(async () =>
+            {
+                await using var scope = provider.CreateAsyncScope();
+                var getHistory = scope.ServiceProvider.GetRequiredService<GetClinicalHistoryHandler>();
+                barrier.Signal();
+                barrier.Wait(ct);
+
+                var iterations = 0;
+                while (Volatile.Read(ref writerCompleted) == 0 || iterations < 2)
+                {
+                    iterations++;
+                    var view = await getHistory.HandleAsync(ctx, new GetClinicalHistoryQuery(recordId), ct);
+                    Assert.False(view.NoKnownAllergies == true && view.Allergies.Count > 0);
+                    if (view.Allergies.Count > 0)
+                    {
+                        Assert.Null(view.NoKnownAllergies);
+                        Assert.Equal(AllergyStatus.HasRecordedAllergies, view.AllergyStatus);
+                    }
+                    else
+                    {
+                        Assert.True(view.NoKnownAllergies == true);
+                        Assert.Equal(AllergyStatus.NoKnownAllergies, view.AllergyStatus);
+                    }
+                }
+            }, ct)).ToArray();
+
+            await Task.WhenAll([writerTask, .. readerTasks]);
+        }
     }
 }

@@ -67,7 +67,7 @@ internal sealed class TenantDatabaseSessionFactory(
 
         try
         {
-            await connection.OpenAsync(cancellationToken);
+            await OpenConnectionAsync(connection, tenantId, cancellationToken);
             await VerifyTenantMetadataAsync(connection, tenantId, cancellationToken);
 
             var optionsBuilder = new DbContextOptionsBuilder<ClinicalDbContext>();
@@ -82,8 +82,48 @@ internal sealed class TenantDatabaseSessionFactory(
         }
         catch
         {
-            await connection.DisposeAsync();
+            await SafeDisposeConnectionAsync(connection, tenantId);
             throw;
+        }
+    }
+
+    private async Task OpenConnectionAsync(
+        NpgsqlConnection connection,
+        Guid tenantId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await connection.OpenAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (NpgsqlException ex)
+        {
+            throw ClinicalPersistenceExceptionTranslator.TranslateNpgsqlException(
+                ex,
+                tenantId,
+                "open tenant database connection",
+                logger,
+                ClinicalErrorCode.TenantConnectionUnavailable,
+                "Unable to open tenant database connection.");
+        }
+    }
+
+    private async Task SafeDisposeConnectionAsync(NpgsqlConnection connection, Guid tenantId)
+    {
+        try
+        {
+            await connection.DisposeAsync();
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                "Failed to dispose tenant database connection cleanly for TenantId={TenantId} (ExceptionType={ExceptionType}).",
+                tenantId,
+                ex.GetType().Name);
         }
     }
 
@@ -100,6 +140,10 @@ internal sealed class TenantDatabaseSessionFactory(
             await using var command = new NpgsqlCommand(sql, connection);
             scalar = await command.ExecuteScalarAsync(cancellationToken);
         }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
         {
             logger.LogWarning(
@@ -112,11 +156,11 @@ internal sealed class TenantDatabaseSessionFactory(
         }
         catch (NpgsqlException ex)
         {
-            logger.LogWarning(
-                "Failed to verify tenant metadata for TenantId={TenantId} (SqlState={SqlState}).",
+            throw ClinicalPersistenceExceptionTranslator.TranslateNpgsqlException(
+                ex,
                 expectedTenantId,
-                ex.SqlState ?? "none");
-            throw new ClinicalApplicationException(
+                "verify tenant database metadata",
+                logger,
                 ClinicalErrorCode.TenantConnectionUnavailable,
                 "Unable to verify tenant database identity.");
         }

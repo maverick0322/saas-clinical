@@ -1,19 +1,21 @@
+using System.Data;
 using Clinical.Application.Common;
 using Clinical.Domain.ClinicalHistory;
-using Clinical.Domain.Common;
 using Clinical.Infrastructure.Persistence.Records;
 using Clinical.Infrastructure.Security;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
-using Npgsql;
 
 namespace Clinical.Infrastructure.Persistence;
 
 internal sealed class EfClinicalHistoryPersistence(
     TenantDatabaseSessionFactory sessionFactory,
-    AesGcmFieldEncryptor encryptor,
+    ClinicalFieldProtector fieldProtector,
     ILogger<EfClinicalHistoryPersistence> logger) : IClinicalHistoryPersistence
 {
+    private const string ConcurrencyMessage = "Clinical history was modified concurrently.";
+
     public async Task<bool> ClinicalRecordExistsAsync(
         TenantExecutionContext context,
         Guid clinicalRecordId,
@@ -21,10 +23,20 @@ internal sealed class EfClinicalHistoryPersistence(
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        await using var session = await sessionFactory.OpenVerifiedSessionAsync(context.TenantId, cancellationToken);
-        return await session.DbContext.ClinicalRecords
-            .AsNoTracking()
-            .AnyAsync(r => r.Id == clinicalRecordId, cancellationToken);
+        return await ClinicalTransactionExecutor.ExecuteOperationAsync(
+            context.TenantId,
+            "check clinical record existence",
+            ConcurrencyMessage,
+            "Failed to verify clinical record existence.",
+            logger,
+            async ct =>
+            {
+                await using var session = await sessionFactory.OpenVerifiedSessionAsync(context.TenantId, ct);
+                return await session.DbContext.ClinicalRecords
+                    .AsNoTracking()
+                    .AnyAsync(r => r.Id == clinicalRecordId, ct);
+            },
+            cancellationToken);
     }
 
     public async Task<ClinicalHistoryDetails?> GetByClinicalRecordIdAsync(
@@ -34,41 +46,35 @@ internal sealed class EfClinicalHistoryPersistence(
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        using var keyScope = sessionFactory.CreateKeyScope(context.TenantId);
-        await using var session = await sessionFactory.OpenVerifiedSessionAsync(context.TenantId, cancellationToken);
+        return await ClinicalTransactionExecutor.ExecuteOperationAsync<ClinicalHistoryDetails?>(
+            context.TenantId,
+            "get clinical history",
+            ConcurrencyMessage,
+            "Failed to retrieve clinical history.",
+            logger,
+            async ct =>
+            {
+                using var keyScope = sessionFactory.CreateKeyScope(context.TenantId);
+                await using var session = await sessionFactory.OpenVerifiedSessionAsync(context.TenantId, ct);
 
-        var historyRow = await session.DbContext.ClinicalHistories
-            .AsNoTracking()
-            .SingleOrDefaultAsync(x => x.ClinicalRecordId == clinicalRecordId, cancellationToken);
+                var snapshot = await LoadConsistentSnapshotAsync(session.DbContext, context.TenantId, clinicalRecordId, ct);
+                if (snapshot is null)
+                {
+                    return null;
+                }
 
-        if (historyRow is null)
-        {
-            return null;
-        }
+                var (historyRow, allergyRows, entryRows) = snapshot.Value;
+                var history = DecryptHistoryRow(context.TenantId, keyScope, historyRow);
+                var allergies = allergyRows
+                    .Select(row => DecryptAllergyRow(context.TenantId, keyScope, row))
+                    .ToArray();
+                var entries = entryRows
+                    .Select(row => DecryptMedicalHistoryEntryRow(context.TenantId, keyScope, row))
+                    .ToArray();
 
-        var allergyRows = await session.DbContext.Allergies
-            .AsNoTracking()
-            .Where(x => x.ClinicalRecordId == clinicalRecordId)
-            .OrderBy(x => x.RecordedAtUtc)
-            .ThenBy(x => x.Id)
-            .ToListAsync(cancellationToken);
-
-        var entryRows = await session.DbContext.MedicalHistoryEntries
-            .AsNoTracking()
-            .Where(x => x.ClinicalRecordId == clinicalRecordId)
-            .OrderBy(x => x.RecordedAtUtc)
-            .ThenBy(x => x.Id)
-            .ToListAsync(cancellationToken);
-
-        var history = DecryptHistoryRow(context.TenantId, keyScope, historyRow);
-        var allergies = allergyRows
-            .Select(row => DecryptAllergyRow(context.TenantId, keyScope, row))
-            .ToArray();
-        var entries = entryRows
-            .Select(row => DecryptMedicalHistoryEntryRow(context.TenantId, keyScope, row))
-            .ToArray();
-
-        return new ClinicalHistoryDetails(history, allergies, entries);
+                return new ClinicalHistoryDetails(history, allergies, entries);
+            },
+            cancellationToken);
     }
 
     public async Task<Domain.ClinicalHistory.ClinicalHistory> RecordBloodTypeAsync(
@@ -82,62 +88,60 @@ internal sealed class EfClinicalHistoryPersistence(
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(applyMutation);
 
-        using var keyScope = sessionFactory.CreateKeyScope(context.TenantId);
-        var writeKey = keyScope.GetWriteKey();
-
-        await using var session = await sessionFactory.OpenVerifiedSessionAsync(context.TenantId, cancellationToken);
-        await using var transaction = await session.DbContext.Database.BeginTransactionAsync(cancellationToken);
-
-        try
-        {
-            await LockClinicalRecordOrThrowNotFoundAsync(session.DbContext, clinicalRecordId, cancellationToken);
-
-            var (historyRow, history, isNew) = await LoadOrCreateHistoryAsync(
-                context,
-                clinicalRecordId,
-                expectedConcurrencyStamp,
-                utcNow,
-                keyScope,
-                session.DbContext,
-                cancellationToken);
-
-            var previousBloodType = history.BloodType;
-            applyMutation(history);
-
-            SyncHistoryRow(
-                context.TenantId,
-                writeKey,
-                history,
-                historyRow,
-                bloodTypeChanged: previousBloodType != history.BloodType,
-                noKnownAllergiesChanged: false);
-
-            if (isNew)
+        return await ClinicalTransactionExecutor.ExecuteOperationAsync(
+            context.TenantId,
+            "record blood type",
+            ConcurrencyMessage,
+            "Failed to record blood type.",
+            logger,
+            async ct =>
             {
-                session.DbContext.ClinicalHistories.Add(historyRow);
-            }
+                using var keyScope = sessionFactory.CreateKeyScope(context.TenantId);
+                var writeKey = keyScope.GetWriteKey();
 
-            await session.DbContext.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
-            return history;
-        }
-        catch (Exception ex) when (ex is ClinicalDomainException or ClinicalApplicationException)
-        {
-            await transaction.RollbackAsync(cancellationToken);
-            throw;
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            await transaction.RollbackAsync(cancellationToken);
-            throw new ClinicalApplicationException(
-                ClinicalErrorCode.ConcurrencyConflict,
-                "Clinical history was modified concurrently.");
-        }
-        catch (DbUpdateException ex)
-        {
-            await transaction.RollbackAsync(cancellationToken);
-            throw TranslateDbUpdateException(ex, context.TenantId, "record blood type");
-        }
+                await using var session = await sessionFactory.OpenVerifiedSessionAsync(context.TenantId, ct);
+                return await ClinicalTransactionExecutor.ExecuteWriteTransactionAsync(
+                    session.DbContext,
+                    context.TenantId,
+                    "record blood type",
+                    ConcurrencyMessage,
+                    "Failed to record blood type.",
+                    logger,
+                    async txCt =>
+                    {
+                        await LockClinicalRecordOrThrowNotFoundAsync(session.DbContext, clinicalRecordId, txCt);
+
+                        var (historyRow, history, isNew) = await LoadOrCreateHistoryAsync(
+                            context,
+                            clinicalRecordId,
+                            expectedConcurrencyStamp,
+                            utcNow,
+                            keyScope,
+                            session.DbContext,
+                            txCt);
+
+                        var previousBloodType = history.BloodType;
+                        applyMutation(history);
+
+                        SyncHistoryRow(
+                            context.TenantId,
+                            writeKey,
+                            history,
+                            historyRow,
+                            bloodTypeChanged: previousBloodType != history.BloodType,
+                            noKnownAllergiesChanged: false);
+
+                        if (isNew)
+                        {
+                            session.DbContext.ClinicalHistories.Add(historyRow);
+                        }
+
+                        await session.DbContext.SaveChangesAsync(txCt);
+                        return history;
+                    },
+                    ct);
+            },
+            cancellationToken);
     }
 
     public async Task<Domain.ClinicalHistory.ClinicalHistory> DeclareNoKnownAllergiesAsync(
@@ -151,65 +155,63 @@ internal sealed class EfClinicalHistoryPersistence(
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(applyMutation);
 
-        using var keyScope = sessionFactory.CreateKeyScope(context.TenantId);
-        var writeKey = keyScope.GetWriteKey();
-
-        await using var session = await sessionFactory.OpenVerifiedSessionAsync(context.TenantId, cancellationToken);
-        await using var transaction = await session.DbContext.Database.BeginTransactionAsync(cancellationToken);
-
-        try
-        {
-            await LockClinicalRecordOrThrowNotFoundAsync(session.DbContext, clinicalRecordId, cancellationToken);
-
-            var (historyRow, history, isNew) = await LoadOrCreateHistoryAsync(
-                context,
-                clinicalRecordId,
-                expectedConcurrencyStamp,
-                utcNow,
-                keyScope,
-                session.DbContext,
-                cancellationToken);
-
-            var allergyCount = await session.DbContext.Allergies
-                .CountAsync(x => x.ClinicalRecordId == clinicalRecordId, cancellationToken);
-
-            var previousDeclaration = history.NoKnownAllergies;
-            applyMutation(history, allergyCount);
-
-            SyncHistoryRow(
-                context.TenantId,
-                writeKey,
-                history,
-                historyRow,
-                bloodTypeChanged: false,
-                noKnownAllergiesChanged: previousDeclaration != history.NoKnownAllergies);
-
-            if (isNew)
+        return await ClinicalTransactionExecutor.ExecuteOperationAsync(
+            context.TenantId,
+            "declare no known allergies",
+            ConcurrencyMessage,
+            "Failed to declare no known allergies.",
+            logger,
+            async ct =>
             {
-                session.DbContext.ClinicalHistories.Add(historyRow);
-            }
+                using var keyScope = sessionFactory.CreateKeyScope(context.TenantId);
+                var writeKey = keyScope.GetWriteKey();
 
-            await session.DbContext.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
-            return history;
-        }
-        catch (Exception ex) when (ex is ClinicalDomainException or ClinicalApplicationException)
-        {
-            await transaction.RollbackAsync(cancellationToken);
-            throw;
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            await transaction.RollbackAsync(cancellationToken);
-            throw new ClinicalApplicationException(
-                ClinicalErrorCode.ConcurrencyConflict,
-                "Clinical history was modified concurrently.");
-        }
-        catch (DbUpdateException ex)
-        {
-            await transaction.RollbackAsync(cancellationToken);
-            throw TranslateDbUpdateException(ex, context.TenantId, "declare no known allergies");
-        }
+                await using var session = await sessionFactory.OpenVerifiedSessionAsync(context.TenantId, ct);
+                return await ClinicalTransactionExecutor.ExecuteWriteTransactionAsync(
+                    session.DbContext,
+                    context.TenantId,
+                    "declare no known allergies",
+                    ConcurrencyMessage,
+                    "Failed to declare no known allergies.",
+                    logger,
+                    async txCt =>
+                    {
+                        await LockClinicalRecordOrThrowNotFoundAsync(session.DbContext, clinicalRecordId, txCt);
+
+                        var (historyRow, history, isNew) = await LoadOrCreateHistoryAsync(
+                            context,
+                            clinicalRecordId,
+                            expectedConcurrencyStamp,
+                            utcNow,
+                            keyScope,
+                            session.DbContext,
+                            txCt);
+
+                        var allergyCount = await session.DbContext.Allergies
+                            .CountAsync(x => x.ClinicalRecordId == clinicalRecordId, txCt);
+
+                        var previousDeclaration = history.NoKnownAllergies;
+                        applyMutation(history, allergyCount);
+
+                        SyncHistoryRow(
+                            context.TenantId,
+                            writeKey,
+                            history,
+                            historyRow,
+                            bloodTypeChanged: false,
+                            noKnownAllergiesChanged: previousDeclaration != history.NoKnownAllergies);
+
+                        if (isNew)
+                        {
+                            session.DbContext.ClinicalHistories.Add(historyRow);
+                        }
+
+                        await session.DbContext.SaveChangesAsync(txCt);
+                        return history;
+                    },
+                    ct);
+            },
+            cancellationToken);
     }
 
     public async Task<(Domain.ClinicalHistory.ClinicalHistory History, Allergy Allergy, int AllergyCount)> AddAllergyAsync(
@@ -223,69 +225,67 @@ internal sealed class EfClinicalHistoryPersistence(
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(createAndTouchHistory);
 
-        using var keyScope = sessionFactory.CreateKeyScope(context.TenantId);
-        var writeKey = keyScope.GetWriteKey();
-
-        await using var session = await sessionFactory.OpenVerifiedSessionAsync(context.TenantId, cancellationToken);
-        await using var transaction = await session.DbContext.Database.BeginTransactionAsync(cancellationToken);
-
-        try
-        {
-            await LockClinicalRecordOrThrowNotFoundAsync(session.DbContext, clinicalRecordId, cancellationToken);
-
-            var (historyRow, history, isNew) = await LoadOrCreateHistoryAsync(
-                context,
-                clinicalRecordId,
-                expectedHistoryConcurrencyStamp,
-                utcNow,
-                keyScope,
-                session.DbContext,
-                cancellationToken);
-
-            var previousDeclaration = history.NoKnownAllergies;
-            var allergy = createAndTouchHistory(history);
-
-            SyncHistoryRow(
-                context.TenantId,
-                writeKey,
-                history,
-                historyRow,
-                bloodTypeChanged: false,
-                noKnownAllergiesChanged: previousDeclaration != history.NoKnownAllergies);
-
-            if (isNew)
+        return await ClinicalTransactionExecutor.ExecuteOperationAsync(
+            context.TenantId,
+            "add allergy",
+            ConcurrencyMessage,
+            "Failed to record patient allergy.",
+            logger,
+            async ct =>
             {
-                session.DbContext.ClinicalHistories.Add(historyRow);
-            }
+                using var keyScope = sessionFactory.CreateKeyScope(context.TenantId);
+                var writeKey = keyScope.GetWriteKey();
 
-            var allergyRow = EncryptAllergyForInsert(context.TenantId, writeKey, allergy);
-            session.DbContext.Allergies.Add(allergyRow);
+                await using var session = await sessionFactory.OpenVerifiedSessionAsync(context.TenantId, ct);
+                return await ClinicalTransactionExecutor.ExecuteWriteTransactionAsync(
+                    session.DbContext,
+                    context.TenantId,
+                    "add allergy",
+                    ConcurrencyMessage,
+                    "Failed to record patient allergy.",
+                    logger,
+                    async txCt =>
+                    {
+                        await LockClinicalRecordOrThrowNotFoundAsync(session.DbContext, clinicalRecordId, txCt);
 
-            await session.DbContext.SaveChangesAsync(cancellationToken);
+                        var (historyRow, history, isNew) = await LoadOrCreateHistoryAsync(
+                            context,
+                            clinicalRecordId,
+                            expectedHistoryConcurrencyStamp,
+                            utcNow,
+                            keyScope,
+                            session.DbContext,
+                            txCt);
 
-            var totalAllergies = await session.DbContext.Allergies
-                .CountAsync(x => x.ClinicalRecordId == clinicalRecordId, cancellationToken);
+                        var previousDeclaration = history.NoKnownAllergies;
+                        var allergy = createAndTouchHistory(history);
 
-            await transaction.CommitAsync(cancellationToken);
-            return (history, allergy, totalAllergies);
-        }
-        catch (Exception ex) when (ex is ClinicalDomainException or ClinicalApplicationException)
-        {
-            await transaction.RollbackAsync(cancellationToken);
-            throw;
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            await transaction.RollbackAsync(cancellationToken);
-            throw new ClinicalApplicationException(
-                ClinicalErrorCode.ConcurrencyConflict,
-                "Clinical history was modified concurrently.");
-        }
-        catch (DbUpdateException ex)
-        {
-            await transaction.RollbackAsync(cancellationToken);
-            throw TranslateDbUpdateException(ex, context.TenantId, "add allergy");
-        }
+                        SyncHistoryRow(
+                            context.TenantId,
+                            writeKey,
+                            history,
+                            historyRow,
+                            bloodTypeChanged: false,
+                            noKnownAllergiesChanged: previousDeclaration != history.NoKnownAllergies);
+
+                        if (isNew)
+                        {
+                            session.DbContext.ClinicalHistories.Add(historyRow);
+                        }
+
+                        var allergyRow = EncryptAllergyForInsert(context.TenantId, writeKey, allergy);
+                        session.DbContext.Allergies.Add(allergyRow);
+
+                        await session.DbContext.SaveChangesAsync(txCt);
+
+                        var totalAllergies = await session.DbContext.Allergies
+                            .CountAsync(x => x.ClinicalRecordId == clinicalRecordId, txCt);
+
+                        return (history, allergy, totalAllergies);
+                    },
+                    ct);
+            },
+            cancellationToken);
     }
 
     public async Task<(Domain.ClinicalHistory.ClinicalHistory History, MedicalHistoryEntry Entry)> AddMedicalHistoryEntryAsync(
@@ -298,62 +298,112 @@ internal sealed class EfClinicalHistoryPersistence(
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(createEntry);
 
-        using var keyScope = sessionFactory.CreateKeyScope(context.TenantId);
-        var writeKey = keyScope.GetWriteKey();
+        return await ClinicalTransactionExecutor.ExecuteOperationAsync(
+            context.TenantId,
+            "add medical history entry",
+            ConcurrencyMessage,
+            "Failed to record medical history entry.",
+            logger,
+            async ct =>
+            {
+                using var keyScope = sessionFactory.CreateKeyScope(context.TenantId);
+                var writeKey = keyScope.GetWriteKey();
 
-        await using var session = await sessionFactory.OpenVerifiedSessionAsync(context.TenantId, cancellationToken);
-        await using var transaction = await session.DbContext.Database.BeginTransactionAsync(cancellationToken);
+                await using var session = await sessionFactory.OpenVerifiedSessionAsync(context.TenantId, ct);
+                return await ClinicalTransactionExecutor.ExecuteWriteTransactionAsync(
+                    session.DbContext,
+                    context.TenantId,
+                    "add medical history entry",
+                    ConcurrencyMessage,
+                    "Failed to record medical history entry.",
+                    logger,
+                    async txCt =>
+                    {
+                        await LockClinicalRecordOrThrowNotFoundAsync(session.DbContext, clinicalRecordId, txCt);
 
+                        var (historyRow, history, isNew) = await LoadOrCreateHistoryAsync(
+                            context,
+                            clinicalRecordId,
+                            expectedConcurrencyStamp: null,
+                            utcNow,
+                            keyScope,
+                            session.DbContext,
+                            txCt);
+
+                        var entry = createEntry(history);
+
+                        if (isNew)
+                        {
+                            SyncHistoryRow(
+                                context.TenantId,
+                                writeKey,
+                                history,
+                                historyRow,
+                                bloodTypeChanged: false,
+                                noKnownAllergiesChanged: false);
+                            session.DbContext.ClinicalHistories.Add(historyRow);
+                        }
+
+                        var entryRow = EncryptMedicalHistoryEntryForInsert(context.TenantId, writeKey, entry);
+                        session.DbContext.MedicalHistoryEntries.Add(entryRow);
+
+                        await session.DbContext.SaveChangesAsync(txCt);
+                        return (history, entry);
+                    },
+                    ct);
+            },
+            cancellationToken);
+    }
+
+    private async Task<(ClinicalHistoryRow History, List<AllergyRow> Allergies, List<MedicalHistoryEntryRow> Entries)?>
+        LoadConsistentSnapshotAsync(
+            ClinicalDbContext dbContext,
+            Guid tenantId,
+            Guid clinicalRecordId,
+            CancellationToken cancellationToken)
+    {
+        // PostgreSQL MVCC REPEATABLE READ READ ONLY snapshot avoids cross-query anomalies without locking writers.
+        IDbContextTransaction? transaction = null;
         try
         {
-            await LockClinicalRecordOrThrowNotFoundAsync(session.DbContext, clinicalRecordId, cancellationToken);
+            transaction = await dbContext.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+            await dbContext.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY;", cancellationToken);
 
-            var (historyRow, history, isNew) = await LoadOrCreateHistoryAsync(
-                context,
-                clinicalRecordId,
-                expectedConcurrencyStamp: null,
-                utcNow,
-                keyScope,
-                session.DbContext,
-                cancellationToken);
+            var historyRow = await dbContext.ClinicalHistories
+                .AsNoTracking()
+                .SingleOrDefaultAsync(x => x.ClinicalRecordId == clinicalRecordId, cancellationToken);
 
-            var entry = createEntry(history);
-
-            if (isNew)
+            if (historyRow is null)
             {
-                SyncHistoryRow(
-                    context.TenantId,
-                    writeKey,
-                    history,
-                    historyRow,
-                    bloodTypeChanged: false,
-                    noKnownAllergiesChanged: false);
-                session.DbContext.ClinicalHistories.Add(historyRow);
+                await transaction.CommitAsync(cancellationToken);
+                return null;
             }
 
-            var entryRow = EncryptMedicalHistoryEntryForInsert(context.TenantId, writeKey, entry);
-            session.DbContext.MedicalHistoryEntries.Add(entryRow);
+            var allergyRows = await dbContext.Allergies
+                .AsNoTracking()
+                .Where(x => x.ClinicalRecordId == clinicalRecordId)
+                .OrderBy(x => x.RecordedAtUtc)
+                .ThenBy(x => x.Id)
+                .ToListAsync(cancellationToken);
 
-            await session.DbContext.SaveChangesAsync(cancellationToken);
+            var entryRows = await dbContext.MedicalHistoryEntries
+                .AsNoTracking()
+                .Where(x => x.ClinicalRecordId == clinicalRecordId)
+                .OrderBy(x => x.RecordedAtUtc)
+                .ThenBy(x => x.Id)
+                .ToListAsync(cancellationToken);
+
             await transaction.CommitAsync(cancellationToken);
-            return (history, entry);
+            return (historyRow, allergyRows, entryRows);
         }
-        catch (Exception ex) when (ex is ClinicalDomainException or ClinicalApplicationException)
+        catch
         {
-            await transaction.RollbackAsync(cancellationToken);
+            await ClinicalTransactionExecutor.SafeRollbackAsync(transaction, tenantId, "get clinical history", logger);
             throw;
         }
-        catch (DbUpdateConcurrencyException)
+        finally
         {
-            await transaction.RollbackAsync(cancellationToken);
-            throw new ClinicalApplicationException(
-                ClinicalErrorCode.ConcurrencyConflict,
-                "Clinical history was modified concurrently.");
-        }
-        catch (DbUpdateException ex)
-        {
-            await transaction.RollbackAsync(cancellationToken);
-            throw TranslateDbUpdateException(ex, context.TenantId, "add medical history entry");
+            await ClinicalTransactionExecutor.SafeDisposeTransactionAsync(transaction, tenantId, "get clinical history", logger);
         }
     }
 
@@ -415,7 +465,7 @@ internal sealed class EfClinicalHistoryPersistence(
         {
             throw new ClinicalApplicationException(
                 ClinicalErrorCode.ConcurrencyConflict,
-                "Clinical history was modified concurrently.");
+                ConcurrencyMessage);
         }
 
         if (expectedConcurrencyStamp.HasValue)
@@ -440,15 +490,14 @@ internal sealed class EfClinicalHistoryPersistence(
 
         if (bloodTypeChanged)
         {
-            row.BloodTypeCipher = history.BloodType is null
-                ? null
-                : encryptor.Encrypt(
-                    writeKey,
-                    tenantId,
-                    rt,
-                    rowId,
-                    ClinicalEncryptedFields.ClinicalHistory.BloodType,
-                    ClinicalFieldSerializer.SerializeBloodType(history.BloodType.Value));
+            row.BloodTypeCipher = fieldProtector.EncryptOptionalValue(
+                writeKey,
+                tenantId,
+                rt,
+                rowId,
+                ClinicalEncryptedFields.ClinicalHistory.BloodType,
+                history.BloodType,
+                ClinicalFieldSerializer.SerializeBloodType);
         }
 
         row.BloodTypeRecordedAtUtc = history.BloodTypeRecordedAt;
@@ -457,13 +506,14 @@ internal sealed class EfClinicalHistoryPersistence(
         if (noKnownAllergiesChanged)
         {
             row.NoKnownAllergiesCipher = history.NoKnownAllergies == true
-                ? encryptor.Encrypt(
+                ? fieldProtector.EncryptRequired(
                     writeKey,
                     tenantId,
                     rt,
                     rowId,
                     ClinicalEncryptedFields.ClinicalHistory.NoKnownAllergies,
-                    ClinicalFieldSerializer.SerializeTrueFlag())
+                    true,
+                    static _ => ClinicalFieldSerializer.SerializeTrueFlag())
                 : null;
         }
 
@@ -485,10 +535,10 @@ internal sealed class EfClinicalHistoryPersistence(
         {
             Id = rowId,
             ClinicalRecordId = allergy.ClinicalRecordId,
-            AllergenCipher = encryptor.Encrypt(writeKey, tenantId, rt, rowId, ClinicalEncryptedFields.Allergy.Allergen, ClinicalFieldSerializer.SerializeUtf8(allergy.Allergen)),
-            ReactionCipher = allergy.Reaction is null ? null : encryptor.Encrypt(writeKey, tenantId, rt, rowId, ClinicalEncryptedFields.Allergy.Reaction, ClinicalFieldSerializer.SerializeUtf8(allergy.Reaction)),
-            SeverityCipher = allergy.Severity is null ? null : encryptor.Encrypt(writeKey, tenantId, rt, rowId, ClinicalEncryptedFields.Allergy.Severity, ClinicalFieldSerializer.SerializeAllergySeverity(allergy.Severity.Value)),
-            SourceCipher = encryptor.Encrypt(writeKey, tenantId, rt, rowId, ClinicalEncryptedFields.Allergy.Source, ClinicalFieldSerializer.SerializeInformationSource(allergy.Source)),
+            AllergenCipher = fieldProtector.EncryptRequired(writeKey, tenantId, rt, rowId, ClinicalEncryptedFields.Allergy.Allergen, allergy.Allergen, ClinicalFieldSerializer.SerializeUtf8),
+            ReactionCipher = fieldProtector.EncryptOptional(writeKey, tenantId, rt, rowId, ClinicalEncryptedFields.Allergy.Reaction, allergy.Reaction, ClinicalFieldSerializer.SerializeUtf8),
+            SeverityCipher = fieldProtector.EncryptOptionalValue(writeKey, tenantId, rt, rowId, ClinicalEncryptedFields.Allergy.Severity, allergy.Severity, ClinicalFieldSerializer.SerializeAllergySeverity),
+            SourceCipher = fieldProtector.EncryptRequired(writeKey, tenantId, rt, rowId, ClinicalEncryptedFields.Allergy.Source, allergy.Source, ClinicalFieldSerializer.SerializeInformationSource),
             RecordedAtUtc = allergy.RecordedAt,
             RecordedBy = allergy.RecordedBy
         };
@@ -506,9 +556,9 @@ internal sealed class EfClinicalHistoryPersistence(
         {
             Id = rowId,
             ClinicalRecordId = entry.ClinicalRecordId,
-            CategoryCipher = encryptor.Encrypt(writeKey, tenantId, rt, rowId, ClinicalEncryptedFields.MedicalHistoryEntry.Category, ClinicalFieldSerializer.SerializeMedicalHistoryCategory(entry.Category)),
-            DescriptionCipher = encryptor.Encrypt(writeKey, tenantId, rt, rowId, ClinicalEncryptedFields.MedicalHistoryEntry.Description, ClinicalFieldSerializer.SerializeUtf8(entry.Description)),
-            SourceCipher = encryptor.Encrypt(writeKey, tenantId, rt, rowId, ClinicalEncryptedFields.MedicalHistoryEntry.Source, ClinicalFieldSerializer.SerializeInformationSource(entry.Source)),
+            CategoryCipher = fieldProtector.EncryptRequired(writeKey, tenantId, rt, rowId, ClinicalEncryptedFields.MedicalHistoryEntry.Category, entry.Category, ClinicalFieldSerializer.SerializeMedicalHistoryCategory),
+            DescriptionCipher = fieldProtector.EncryptRequired(writeKey, tenantId, rt, rowId, ClinicalEncryptedFields.MedicalHistoryEntry.Description, entry.Description, ClinicalFieldSerializer.SerializeUtf8),
+            SourceCipher = fieldProtector.EncryptRequired(writeKey, tenantId, rt, rowId, ClinicalEncryptedFields.MedicalHistoryEntry.Source, entry.Source, ClinicalFieldSerializer.SerializeInformationSource),
             RecordedAtUtc = entry.RecordedAt,
             RecordedBy = entry.RecordedBy
         };
@@ -522,8 +572,8 @@ internal sealed class EfClinicalHistoryPersistence(
         var rowId = row.ClinicalRecordId;
         const string rt = ClinicalEncryptedFields.ClinicalHistoryRecordType;
 
-        var bloodType = DecryptOptionalValue(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.ClinicalHistory.BloodType, row.BloodTypeCipher, ClinicalFieldSerializer.DeserializeBloodType);
-        var noKnownAllergies = DecryptOptionalValue(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.ClinicalHistory.NoKnownAllergies, row.NoKnownAllergiesCipher, ClinicalFieldSerializer.DeserializeTrueFlag);
+        var bloodType = fieldProtector.DecryptOptionalValue(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.ClinicalHistory.BloodType, row.BloodTypeCipher, ClinicalFieldSerializer.DeserializeBloodType);
+        var noKnownAllergies = fieldProtector.DecryptOptionalValue(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.ClinicalHistory.NoKnownAllergies, row.NoKnownAllergiesCipher, ClinicalFieldSerializer.DeserializeTrueFlag);
 
         return Domain.ClinicalHistory.ClinicalHistory.Rehydrate(
             row.ClinicalRecordId,
@@ -545,10 +595,10 @@ internal sealed class EfClinicalHistoryPersistence(
         var rowId = row.Id;
         const string rt = ClinicalEncryptedFields.AllergyRecordType;
 
-        var allergen = DecryptRequired(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.Allergy.Allergen, row.AllergenCipher, ClinicalFieldSerializer.DeserializeUtf8);
-        var reaction = DecryptOptional(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.Allergy.Reaction, row.ReactionCipher, ClinicalFieldSerializer.DeserializeUtf8);
-        var severity = DecryptOptionalValue(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.Allergy.Severity, row.SeverityCipher, ClinicalFieldSerializer.DeserializeAllergySeverity);
-        var source = DecryptRequired(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.Allergy.Source, row.SourceCipher, ClinicalFieldSerializer.DeserializeInformationSource);
+        var allergen = fieldProtector.DecryptRequired(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.Allergy.Allergen, row.AllergenCipher, ClinicalFieldSerializer.DeserializeUtf8);
+        var reaction = fieldProtector.DecryptOptional(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.Allergy.Reaction, row.ReactionCipher, ClinicalFieldSerializer.DeserializeUtf8);
+        var severity = fieldProtector.DecryptOptionalValue(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.Allergy.Severity, row.SeverityCipher, ClinicalFieldSerializer.DeserializeAllergySeverity);
+        var source = fieldProtector.DecryptRequired(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.Allergy.Source, row.SourceCipher, ClinicalFieldSerializer.DeserializeInformationSource);
 
         return Allergy.Create(
             row.Id,
@@ -569,9 +619,9 @@ internal sealed class EfClinicalHistoryPersistence(
         var rowId = row.Id;
         const string rt = ClinicalEncryptedFields.MedicalHistoryEntryRecordType;
 
-        var category = DecryptRequired(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.MedicalHistoryEntry.Category, row.CategoryCipher, ClinicalFieldSerializer.DeserializeMedicalHistoryCategory);
-        var description = DecryptRequired(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.MedicalHistoryEntry.Description, row.DescriptionCipher, ClinicalFieldSerializer.DeserializeUtf8);
-        var source = DecryptRequired(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.MedicalHistoryEntry.Source, row.SourceCipher, ClinicalFieldSerializer.DeserializeInformationSource);
+        var category = fieldProtector.DecryptRequired(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.MedicalHistoryEntry.Category, row.CategoryCipher, ClinicalFieldSerializer.DeserializeMedicalHistoryCategory);
+        var description = fieldProtector.DecryptRequired(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.MedicalHistoryEntry.Description, row.DescriptionCipher, ClinicalFieldSerializer.DeserializeUtf8);
+        var source = fieldProtector.DecryptRequired(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.MedicalHistoryEntry.Source, row.SourceCipher, ClinicalFieldSerializer.DeserializeInformationSource);
 
         return MedicalHistoryEntry.Create(
             row.Id,
@@ -581,82 +631,5 @@ internal sealed class EfClinicalHistoryPersistence(
             source,
             row.RecordedAtUtc,
             row.RecordedBy);
-    }
-
-    private T DecryptRequired<T>(
-        Guid tenantId,
-        TenantKeyScope keyScope,
-        string recordType,
-        Guid rowId,
-        string fieldName,
-        byte[] cipher,
-        Func<byte[], T> deserializer)
-    {
-        var (_, keyVersion) = encryptor.ReadHeader(cipher);
-        var key = keyScope.GetKey(keyVersion);
-        var plaintext = encryptor.Decrypt(key, tenantId, recordType, rowId, fieldName, cipher);
-        try
-        {
-            return deserializer(plaintext);
-        }
-        finally
-        {
-            Array.Clear(plaintext);
-        }
-    }
-
-    private T? DecryptOptional<T>(
-        Guid tenantId,
-        TenantKeyScope keyScope,
-        string recordType,
-        Guid rowId,
-        string fieldName,
-        byte[]? cipher,
-        Func<byte[], T> deserializer) where T : class =>
-        cipher is null ? null : DecryptRequired(tenantId, keyScope, recordType, rowId, fieldName, cipher, deserializer);
-
-    private T? DecryptOptionalValue<T>(
-        Guid tenantId,
-        TenantKeyScope keyScope,
-        string recordType,
-        Guid rowId,
-        string fieldName,
-        byte[]? cipher,
-        Func<byte[], T> deserializer) where T : struct =>
-        cipher is null ? null : DecryptRequired(tenantId, keyScope, recordType, rowId, fieldName, cipher, deserializer);
-
-    private ClinicalApplicationException TranslateDbUpdateException(
-        DbUpdateException ex,
-        Guid tenantId,
-        string operation)
-    {
-        if (ex.InnerException is PostgresException pgEx)
-        {
-            logger.LogWarning(
-                "PostgreSQL constraint error during {Operation} for TenantId={TenantId} (SqlState={SqlState}, Constraint={Constraint}).",
-                operation,
-                tenantId,
-                pgEx.SqlState,
-                pgEx.ConstraintName ?? "unknown");
-
-            return pgEx.SqlState switch
-            {
-                PostgresErrorCodes.UniqueViolation => new ClinicalApplicationException(
-                    ClinicalErrorCode.ConcurrencyConflict,
-                    "A uniqueness or concurrent write conflict occurred."),
-                PostgresErrorCodes.ForeignKeyViolation => new ClinicalApplicationException(
-                    ClinicalErrorCode.BusinessRuleConflict,
-                    "Referenced parent clinical entity does not exist."),
-                PostgresErrorCodes.CheckViolation => new ClinicalApplicationException(
-                    ClinicalErrorCode.ValidationFailed,
-                    "Persisted entity violated database integrity constraints."),
-                _ => new ClinicalApplicationException(
-                    ClinicalErrorCode.PersistenceFailure,
-                    "Database operation failed.")
-            };
-        }
-
-        logger.LogWarning("Database update failed during {Operation} for TenantId={TenantId}.", operation, tenantId);
-        return new ClinicalApplicationException(ClinicalErrorCode.PersistenceFailure, "Database operation failed.");
     }
 }

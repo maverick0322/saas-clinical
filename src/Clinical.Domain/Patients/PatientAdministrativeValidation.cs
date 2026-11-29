@@ -35,34 +35,7 @@ internal static partial class PatientAdministrativeValidation
             return null;
         }
 
-        var digitCount = 0;
-        for (var i = 0; i < normalized.Length; i++)
-        {
-            var ch = normalized[i];
-            if (ch is >= '0' and <= '9')
-            {
-                digitCount++;
-                continue;
-            }
-
-            if (ch == '+')
-            {
-                if (i != 0)
-                {
-                    throw new ClinicalDomainException("INVALID_PHONE", "Phone '+' prefix is only allowed at the beginning.");
-                }
-
-                continue;
-            }
-
-            if (ch is ' ' or '-' or '(' or ')')
-            {
-                continue;
-            }
-
-            throw new ClinicalDomainException("INVALID_PHONE", "Phone contains unsupported characters.");
-        }
-
+        var digitCount = CountAndValidatePhoneDigits(normalized);
         if (digitCount is < 7 or > 15)
         {
             throw new ClinicalDomainException("INVALID_PHONE", "Phone must contain between 7 and 15 digits.");
@@ -86,28 +59,70 @@ internal static partial class PatientAdministrativeValidation
             throw new ClinicalDomainException("INVALID_EMAIL", "Email must be a simple address without display name or whitespace.");
         }
 
-        if (!MailAddress.TryCreate(normalized, out var parsed)
-            || !string.Equals(parsed.Address, normalized, StringComparison.OrdinalIgnoreCase))
-        {
-            throw new ClinicalDomainException("INVALID_EMAIL", "Email address format is invalid.");
-        }
-
-        var atIndex = normalized.IndexOf('@', StringComparison.Ordinal);
-        if (atIndex <= 0 || atIndex == normalized.Length - 1)
-        {
-            throw new ClinicalDomainException("INVALID_EMAIL", "Email address format is invalid.");
-        }
-
-        var local = normalized[..atIndex];
-        var host = normalized[(atIndex + 1)..];
-        if (local.StartsWith('.') || local.EndsWith('.') || local.Contains("..", StringComparison.Ordinal)
-            || !host.Contains('.', StringComparison.Ordinal) || host.StartsWith('.') || host.EndsWith('.') || host.Contains("..", StringComparison.Ordinal))
+        if (!HasValidEmailFormat(normalized))
         {
             throw new ClinicalDomainException("INVALID_EMAIL", "Email address format is invalid.");
         }
 
         return normalized;
     }
+
+    private static int CountAndValidatePhoneDigits(string normalized)
+    {
+        var digitCount = 0;
+        for (var i = 0; i < normalized.Length; i++)
+        {
+            var ch = normalized[i];
+            if (char.IsAsciiDigit(ch))
+            {
+                digitCount++;
+                continue;
+            }
+
+            if (ch == '+')
+            {
+                if (i != 0)
+                {
+                    throw new ClinicalDomainException("INVALID_PHONE", "Phone '+' prefix is only allowed at the beginning.");
+                }
+
+                continue;
+            }
+
+            if (!IsAllowedPhoneSeparator(ch))
+            {
+                throw new ClinicalDomainException("INVALID_PHONE", "Phone contains unsupported characters.");
+            }
+        }
+
+        return digitCount;
+    }
+
+    private static bool IsAllowedPhoneSeparator(char ch) => ch is ' ' or '-' or '(' or ')';
+
+    private static bool HasValidEmailFormat(string normalized)
+    {
+        if (!MailAddress.TryCreate(normalized, out var parsed)
+            || !string.Equals(parsed.Address, normalized, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var atIndex = normalized.IndexOf('@', StringComparison.Ordinal);
+        if (atIndex <= 0 || atIndex == normalized.Length - 1)
+        {
+            return false;
+        }
+
+        var local = normalized[..atIndex];
+        var host = normalized[(atIndex + 1)..];
+        return HasValidEmailPartBoundaries(local)
+            && host.Contains('.', StringComparison.Ordinal)
+            && HasValidEmailPartBoundaries(host);
+    }
+
+    private static bool HasValidEmailPartBoundaries(string part) =>
+        !part.StartsWith('.') && !part.EndsWith('.') && !part.Contains("..", StringComparison.Ordinal);
 
     [GeneratedRegex("^[A-Z]{4}[0-9]{6}[A-Z]{6}[0-9A-Z]{2}$", RegexOptions.CultureInvariant)]
     private static partial Regex CurpPattern();

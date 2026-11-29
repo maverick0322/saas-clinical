@@ -456,22 +456,142 @@ public sealed class MultitenantIsolationAndEncryptionIntegrationTests(MultiTenan
         Assert.DoesNotContain("Password=", allLogs, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public async Task PersistenceFailureAndCancellation_LogSafelyWithProperSeverity_WithoutLeakingInnerExceptionDetails()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await fixture.ResetClinicalDataAsync(ct);
+
+        const string sensitiveTriggerMessage = "SYNTH_SENSITIVE_CLINICAL_TOKEN_991";
+        const string sensitiveDetail = "Password=SynthDbPass991;CURP=SENSITIVE991";
+
+        Guid recordId;
+        var ctx = new TenantExecutionContext(fixture.Tenant1Id, ActorId);
+        using (var setupProvider = fixture.BuildServiceProvider())
+        await using (var setupScope = setupProvider.CreateAsyncScope())
+        {
+            var register = setupScope.ServiceProvider.GetRequiredService<RegisterPatientHandler>();
+            var declareNoAllergies = setupScope.ServiceProvider.GetRequiredService<Application.Features.ClinicalHistory.DeclareNoKnownAllergies.DeclareNoKnownAllergiesHandler>();
+
+            var created = await register.HandleAsync(
+                ctx,
+                new RegisterPatientCommand("Elena", "Paredes", null, new DateOnly(1988, 3, 12)),
+                ct);
+            recordId = created.ClinicalRecordId;
+            await declareNoAllergies.HandleAsync(
+                ctx,
+                new Application.Features.ClinicalHistory.DeclareNoKnownAllergies.DeclareNoKnownAllergiesCommand(recordId),
+                ct);
+        }
+
+        // Force real PostgreSQL error containing sensitive detail text during allergy insert
+        await using (var conn = new NpgsqlConnection(fixture.Tenant1ConnectionString))
+        {
+            await conn.OpenAsync(ct);
+            const string triggerSql = """
+                CREATE OR REPLACE FUNCTION clinical.fail_allergy_insert_sensitive() RETURNS trigger AS $$
+                BEGIN
+                    RAISE EXCEPTION 'SYNTH_SENSITIVE_CLINICAL_TOKEN_991'
+                        USING ERRCODE = 'P0001',
+                              DETAIL = 'Password=SynthDbPass991;CURP=SENSITIVE991';
+                END;
+                $$ LANGUAGE plpgsql;
+                CREATE TRIGGER trg_fail_allergy_insert_sensitive
+                BEFORE INSERT ON clinical.allergies
+                FOR EACH ROW EXECUTE FUNCTION clinical.fail_allergy_insert_sensitive();
+                """;
+            await using var cmd = new NpgsqlCommand(triggerSql, conn);
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+
+        try
+        {
+            var failureLogger = new CapturingLoggerProvider();
+            using var provider = fixture.BuildServiceProvider(extraLoggerProvider: failureLogger);
+            await using var scope = provider.CreateAsyncScope();
+            var addAllergy = scope.ServiceProvider.GetRequiredService<AddAllergyHandler>();
+
+            var thrown = await Assert.ThrowsAsync<ClinicalApplicationException>(() =>
+                addAllergy.HandleAsync(
+                    ctx,
+                    new AddAllergyCommand(recordId, "Aspirina", "Rash", AllergySeverity.Mild, ClinicalInformationSource.ProfessionalRecorded),
+                    ct));
+
+            Assert.Equal(ClinicalErrorCode.PersistenceFailure, thrown.ErrorCode);
+            Assert.Null(thrown.InnerException);
+            Assert.DoesNotContain(sensitiveTriggerMessage, thrown.ToString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("SynthDbPass991", thrown.ToString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("SENSITIVE991", thrown.ToString(), StringComparison.Ordinal);
+
+            var entries = failureLogger.Entries;
+            Assert.Contains(entries, e => e.LogLevel == LogLevel.Error);
+            Assert.DoesNotContain(entries, e => e.LogLevel == LogLevel.Critical);
+            Assert.All(entries, e => Assert.Null(e.Exception));
+
+            var dumped = failureLogger.DumpMessages();
+            Assert.DoesNotContain(sensitiveTriggerMessage, dumped, StringComparison.Ordinal);
+            Assert.DoesNotContain(sensitiveDetail, dumped, StringComparison.Ordinal);
+            Assert.DoesNotContain("SynthDbPass991", dumped, StringComparison.Ordinal);
+            Assert.DoesNotContain("SENSITIVE991", dumped, StringComparison.Ordinal);
+            Assert.DoesNotContain("Password=", dumped, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(fixture.Tenant1KeyBase64, dumped, StringComparison.Ordinal);
+
+            // Atomic rollback left zero allergies and preserved prior NoKnownAllergies declaration
+            var getHistory = scope.ServiceProvider.GetRequiredService<GetClinicalHistoryHandler>();
+            var view = await getHistory.HandleAsync(ctx, new GetClinicalHistoryQuery(recordId), ct);
+            Assert.Empty(view.Allergies);
+            Assert.Equal(AllergyStatus.NoKnownAllergies, view.AllergyStatus);
+        }
+        finally
+        {
+            await using var cleanupConn = new NpgsqlConnection(fixture.Tenant1ConnectionString);
+            await cleanupConn.OpenAsync(ct);
+            const string dropSql = """
+                DROP TRIGGER IF EXISTS trg_fail_allergy_insert_sensitive ON clinical.allergies;
+                DROP FUNCTION IF EXISTS clinical.fail_allergy_insert_sensitive();
+                """;
+            await using var dropCmd = new NpgsqlCommand(dropSql, cleanupConn);
+            await dropCmd.ExecuteNonQueryAsync(ct);
+        }
+
+        // Pre-cancelled operation propagates OperationCanceledException without logging Error/Critical
+        var cancelLogger = new CapturingLoggerProvider();
+        using var cancelProvider = fixture.BuildServiceProvider(extraLoggerProvider: cancelLogger);
+        await using var cancelScope = cancelProvider.CreateAsyncScope();
+        var cancelAddAllergy = cancelScope.ServiceProvider.GetRequiredService<AddAllergyHandler>();
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            cancelAddAllergy.HandleAsync(
+                ctx,
+                new AddAllergyCommand(recordId, "Naproxeno", null, null, ClinicalInformationSource.ProfessionalRecorded),
+                cts.Token));
+
+        Assert.DoesNotContain(cancelLogger.Entries, e => e.LogLevel >= LogLevel.Error);
+    }
+
     private static bool ContainsSequence(byte[] haystack, byte[] needle) =>
         haystack.AsSpan().IndexOf(needle) >= 0;
 
+    private sealed record CapturedLogEntry(LogLevel LogLevel, string Message, Exception? Exception);
+
     private sealed class CapturingLoggerProvider : ILoggerProvider
     {
-        private readonly ConcurrentQueue<string> _messages = new();
+        private readonly ConcurrentQueue<CapturedLogEntry> _entries = new();
 
-        public ILogger CreateLogger(string categoryName) => new CapturingLogger(_messages);
+        public IReadOnlyList<CapturedLogEntry> Entries => _entries.ToArray();
 
-        public string DumpMessages() => string.Join("\n", _messages);
+        public ILogger CreateLogger(string categoryName) => new CapturingLogger(_entries);
+
+        public string DumpMessages() => string.Join("\n", _entries.Select(e =>
+            e.Exception is null ? e.Message : $"{e.Message} | {e.Exception.GetType().Name}: {e.Exception.Message}"));
 
         public void Dispose()
         {
         }
 
-        private sealed class CapturingLogger(ConcurrentQueue<string> messages) : ILogger
+        private sealed class CapturingLogger(ConcurrentQueue<CapturedLogEntry> entries) : ILogger
         {
             public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
             public bool IsEnabled(LogLevel logLevel) => true;
@@ -483,13 +603,7 @@ public sealed class MultitenantIsolationAndEncryptionIntegrationTests(MultiTenan
                 Exception? exception,
                 Func<TState, Exception?, string> formatter)
             {
-                var line = formatter(state, exception);
-                if (exception is not null)
-                {
-                    line = $"{line} | {exception.GetType().Name}: {exception.Message}";
-                }
-
-                messages.Enqueue(line);
+                entries.Enqueue(new CapturedLogEntry(logLevel, formatter(state, exception), exception));
             }
         }
     }

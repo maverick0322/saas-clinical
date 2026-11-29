@@ -1,4 +1,5 @@
 using Clinical.Application.Common;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Clinical.Infrastructure.Security;
@@ -13,20 +14,14 @@ internal interface ITenantKeyResolver
 /// Never falls back across versions or tenants and never generates substitute keys.
 /// </summary>
 internal sealed class FileSystemTenantKeyResolver(
-    IOptions<TenantEncryptionOptions> options) : ITenantKeyResolver
+    IOptions<TenantEncryptionOptions> options,
+    ILogger<FileSystemTenantKeyResolver>? logger = null) : ITenantKeyResolver
 {
     public const uint CurrentWriteKeyVersion = 1;
     public const int RequiredKeyBytes = 32;
 
     public TenantKeyMaterial ResolveKey(Guid tenantId, uint keyVersion)
     {
-        if (tenantId == Guid.Empty)
-        {
-            throw new ClinicalApplicationException(
-                ClinicalErrorCode.EncryptionKeyUnavailable,
-                "Tenant identifier cannot be empty when resolving encryption key.");
-        }
-
         if (keyVersion < 1)
         {
             throw new ClinicalApplicationException(
@@ -34,72 +29,19 @@ internal sealed class FileSystemTenantKeyResolver(
                 "Encryption key version is invalid.");
         }
 
-        var configuredDir = options.Value.KeysDirectory;
-        if (string.IsNullOrWhiteSpace(configuredDir))
-        {
-            throw new ClinicalApplicationException(
-                ClinicalErrorCode.EncryptionKeyUnavailable,
-                "Tenant encryption keys directory is not configured.");
-        }
+        var rawBase64 = TenantSecretFileReader.ReadRequiredSecret(
+            tenantId,
+            options.Value.KeysDirectory,
+            $"{tenantId:D}.v{keyVersion}.key",
+            ClinicalErrorCode.EncryptionKeyUnavailable,
+            "Tenant encryption key",
+            logger);
 
-        string baseDirectory;
-        try
-        {
-            baseDirectory = Path.GetFullPath(configuredDir.Trim());
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            throw new ClinicalApplicationException(
-                ClinicalErrorCode.EncryptionKeyUnavailable,
-                "Tenant encryption keys directory configuration is invalid.");
-        }
+        return DecodeAndValidateKey(rawBase64, tenantId, keyVersion);
+    }
 
-        if (!Directory.Exists(baseDirectory))
-        {
-            throw new ClinicalApplicationException(
-                ClinicalErrorCode.EncryptionKeyUnavailable,
-                "Tenant encryption keys directory does not exist.");
-        }
-
-        var expectedFileName = $"{tenantId:D}.v{keyVersion}.key";
-        var fullFilePath = Path.GetFullPath(Path.Combine(baseDirectory, expectedFileName));
-        var normalizedBasePrefix = baseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-            + Path.DirectorySeparatorChar;
-
-        if (!fullFilePath.StartsWith(normalizedBasePrefix, StringComparison.Ordinal))
-        {
-            throw new ClinicalApplicationException(
-                ClinicalErrorCode.EncryptionKeyUnavailable,
-                "Resolved key path escaped configured directory.");
-        }
-
-        if (!File.Exists(fullFilePath))
-        {
-            throw new ClinicalApplicationException(
-                ClinicalErrorCode.EncryptionKeyUnavailable,
-                $"Encryption key version v{keyVersion} for the requested tenant was not found.");
-        }
-
-        string rawBase64;
-        try
-        {
-            rawBase64 = File.ReadAllText(fullFilePath).Trim();
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            throw new ClinicalApplicationException(
-                ClinicalErrorCode.EncryptionKeyUnavailable,
-                "Encryption key file for the requested tenant could not be read.",
-                ex);
-        }
-
-        if (string.IsNullOrWhiteSpace(rawBase64))
-        {
-            throw new ClinicalApplicationException(
-                ClinicalErrorCode.EncryptionKeyUnavailable,
-                "Encryption key file for the requested tenant is empty.");
-        }
-
+    private TenantKeyMaterial DecodeAndValidateKey(string rawBase64, Guid tenantId, uint keyVersion)
+    {
         byte[] decoded;
         try
         {
@@ -107,6 +49,11 @@ internal sealed class FileSystemTenantKeyResolver(
         }
         catch (FormatException)
         {
+            logger?.LogError(
+                "Tenant encryption key is not valid Base64 for TenantId={TenantId} (KeyVersion={KeyVersion}, ErrorCode={ErrorCode}).",
+                tenantId,
+                keyVersion,
+                ClinicalErrorCode.EncryptionKeyUnavailable);
             throw new ClinicalApplicationException(
                 ClinicalErrorCode.EncryptionKeyUnavailable,
                 "Encryption key file does not contain valid Base64.");
@@ -115,6 +62,11 @@ internal sealed class FileSystemTenantKeyResolver(
         if (decoded.Length != RequiredKeyBytes)
         {
             Array.Clear(decoded);
+            logger?.LogError(
+                "Tenant encryption key has invalid byte length for TenantId={TenantId} (KeyVersion={KeyVersion}, ErrorCode={ErrorCode}).",
+                tenantId,
+                keyVersion,
+                ClinicalErrorCode.EncryptionKeyUnavailable);
             throw new ClinicalApplicationException(
                 ClinicalErrorCode.EncryptionKeyUnavailable,
                 "Encryption key must decode to exactly 32 bytes (256 bits).");
@@ -123,6 +75,11 @@ internal sealed class FileSystemTenantKeyResolver(
         if (!string.Equals(Convert.ToBase64String(decoded), rawBase64, StringComparison.Ordinal))
         {
             Array.Clear(decoded);
+            logger?.LogError(
+                "Tenant encryption key is not canonical Base64 for TenantId={TenantId} (KeyVersion={KeyVersion}, ErrorCode={ErrorCode}).",
+                tenantId,
+                keyVersion,
+                ClinicalErrorCode.EncryptionKeyUnavailable);
             throw new ClinicalApplicationException(
                 ClinicalErrorCode.EncryptionKeyUnavailable,
                 "Encryption key must be stored in canonical Base64 format.");

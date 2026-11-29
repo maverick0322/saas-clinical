@@ -44,24 +44,8 @@ public sealed class UpdatePatientAdministrativeHandler(
             throw new ClinicalApplicationException(ClinicalErrorCode.ValidationFailed, "ExpectedConcurrencyStamp cannot be empty.");
         }
 
-        var address = command.Address is null
-            ? null
-            : PatientAddress.Create(
-                command.Address.Street,
-                command.Address.ExteriorNumber,
-                command.Address.InteriorNumber,
-                command.Address.Neighborhood,
-                command.Address.Municipality,
-                command.Address.State,
-                command.Address.PostalCode,
-                command.Address.Country);
-
-        var emergencyContact = command.EmergencyContact is null
-            ? null
-            : EmergencyContact.Create(
-                command.EmergencyContact.Name,
-                command.EmergencyContact.Relationship,
-                command.EmergencyContact.Phone);
+        var address = command.Address?.ToDomain();
+        var emergencyContact = command.EmergencyContact?.ToDomain();
 
         var nowUtc = timeProvider.GetUtcNow();
         var newConcurrencyStamp = Guid.CreateVersion7();
