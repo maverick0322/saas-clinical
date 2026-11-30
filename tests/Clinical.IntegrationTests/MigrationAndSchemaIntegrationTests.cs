@@ -31,8 +31,9 @@ public sealed class MigrationAndSchemaIntegrationTests(MultiTenantPostgreSqlFixt
             Assert.False(dbContext.Database.HasPendingModelChanges());
 
             var appliedMigrations = (await dbContext.Database.GetAppliedMigrationsAsync(ct)).ToList();
-            Assert.Single(appliedMigrations);
+            Assert.Equal(2, appliedMigrations.Count);
             Assert.Contains("InitialClinicalSchema", appliedMigrations[0], StringComparison.Ordinal);
+            Assert.Contains("ExtendTenantMetadataForPreparation", appliedMigrations[1], StringComparison.Ordinal);
 
             // Idempotent re-application
             await dbContext.Database.MigrateAsync(ct);
@@ -40,6 +41,12 @@ public sealed class MigrationAndSchemaIntegrationTests(MultiTenantPostgreSqlFixt
             var metadata = await dbContext.TenantMetadata.SingleAsync(ct);
             Assert.Equal(1, metadata.SingletonId);
             Assert.Equal(expectedTenantId, metadata.TenantId);
+            Assert.NotNull(metadata.InfrastructureResourceRef);
+            Assert.NotNull(metadata.InitialProvisioningOperationId);
+            Assert.NotNull(metadata.InitialProvisioningRequestId);
+            Assert.Equal(1u, metadata.EncryptionKeyVersion);
+            Assert.NotNull(metadata.EncryptionKeyFingerprint);
+            Assert.Equal(32, metadata.EncryptionKeyFingerprint!.Length);
 
             Assert.Equal(0, await dbContext.Patients.CountAsync(ct));
             Assert.Equal(0, await dbContext.ClinicalRecords.CountAsync(ct));

@@ -11,5 +11,11 @@ public enum ClinicalErrorCode
     TenantConnectionUnavailable = 7,
     EncryptionKeyUnavailable = 8,
     CryptographicIntegrityFailure = 9,
-    PersistenceFailure = 10
+    PersistenceFailure = 10,
+    PreparationContention = 11,
+    ResourceExhausted = 12,
+    PermissionDenied = 13,
+    OperationTimeout = 14,
+    TransientUnavailable = 15,
+    PreconditionFailed = 16
 }

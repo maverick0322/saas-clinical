@@ -410,6 +410,28 @@ namespace Clinical.Infrastructure.Persistence.Migrations
                         .HasColumnType("smallint")
                         .HasColumnName("singleton_id");
 
+                    b.Property<byte[]>("EncryptionKeyFingerprint")
+                        .HasColumnType("bytea")
+                        .HasColumnName("encryption_key_fingerprint");
+
+                    b.Property<long?>("EncryptionKeyVersion")
+                        .HasColumnType("bigint")
+                        .HasColumnName("encryption_key_version");
+
+                    b.Property<string>("InfrastructureResourceRef")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("infrastructure_resource_ref");
+
+                    b.Property<Guid?>("InitialProvisioningOperationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("initial_provisioning_operation_id");
+
+                    b.Property<string>("InitialProvisioningRequestId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("initial_provisioning_request_id");
+
                     b.Property<DateTimeOffset>("InitializedAtUtc")
                         .HasColumnType("timestamptz")
                         .HasColumnName("initialized_at_utc");
@@ -422,6 +444,8 @@ namespace Clinical.Infrastructure.Persistence.Migrations
 
                     b.ToTable("tenant_metadata", "clinical", t =>
                         {
+                            t.HasCheckConstraint("ck_tenant_metadata_evidence_coherence", "(\n    infrastructure_resource_ref IS NULL\n    AND initial_provisioning_operation_id IS NULL\n    AND initial_provisioning_request_id IS NULL\n    AND encryption_key_version IS NULL\n    AND encryption_key_fingerprint IS NULL\n)\nOR\n(\n    infrastructure_resource_ref IS NOT NULL\n    AND char_length(btrim(infrastructure_resource_ref)) BETWEEN 1 AND 128\n    AND initial_provisioning_operation_id IS NOT NULL\n    AND initial_provisioning_operation_id <> '00000000-0000-0000-0000-000000000000'\n    AND initial_provisioning_request_id IS NOT NULL\n    AND char_length(btrim(initial_provisioning_request_id)) BETWEEN 1 AND 64\n    AND encryption_key_version IS NOT NULL\n    AND encryption_key_version >= 1\n    AND encryption_key_version <= 4294967295\n    AND encryption_key_fingerprint IS NOT NULL\n    AND octet_length(encryption_key_fingerprint) = 32\n)");
+
                             t.HasCheckConstraint("ck_tenant_metadata_singleton", "singleton_id = 1");
 
                             t.HasCheckConstraint("ck_tenant_metadata_tenant_id_non_zero", "tenant_id <> '00000000-0000-0000-0000-000000000000'");

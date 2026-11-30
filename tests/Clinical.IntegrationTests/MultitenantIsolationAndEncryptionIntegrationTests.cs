@@ -233,18 +233,7 @@ public sealed class MultitenantIsolationAndEncryptionIntegrationTests(MultiTenan
         }
         finally
         {
-            await using var restoreConn = new NpgsqlConnection(fixture.Tenant1ConnectionString);
-            await restoreConn.OpenAsync(ct);
-            await using var restoreCmd = new NpgsqlCommand(
-                """
-                INSERT INTO clinical.tenant_metadata (singleton_id, tenant_id, initialized_at_utc)
-                VALUES (1, @tenantId, @initializedAtUtc)
-                ON CONFLICT (singleton_id) DO NOTHING;
-                """,
-                restoreConn);
-            restoreCmd.Parameters.AddWithValue("tenantId", fixture.Tenant1Id);
-            restoreCmd.Parameters.AddWithValue("initializedAtUtc", DateTimeOffset.UtcNow);
-            await restoreCmd.ExecuteNonQueryAsync(ct);
+            await fixture.RestoreTenantMetadataAsync(fixture.Tenant1Id, ct);
         }
     }
 

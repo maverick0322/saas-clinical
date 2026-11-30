@@ -15,7 +15,9 @@ internal static class TenantSecretFileReader
         string expectedFileName,
         ClinicalErrorCode errorCode,
         string resourceLabel,
-        ILogger? logger)
+        ILogger? logger,
+        string? notFoundStableCode = null,
+        string? invalidStableCode = null)
     {
         var effectiveLogger = logger ?? NullLogger.Instance;
         var baseDirectory = ResolveValidatedBaseDirectory(
@@ -23,7 +25,8 @@ internal static class TenantSecretFileReader
             configuredDirectory,
             errorCode,
             resourceLabel,
-            effectiveLogger);
+            effectiveLogger,
+            invalidStableCode);
 
         var fullFilePath = ResolveSafeFilePath(
             tenantId,
@@ -31,18 +34,21 @@ internal static class TenantSecretFileReader
             expectedFileName,
             errorCode,
             resourceLabel,
-            effectiveLogger);
+            effectiveLogger,
+            invalidStableCode);
 
         if (!File.Exists(fullFilePath))
         {
             effectiveLogger.LogWarning(
-                "{ResourceLabel} file not found for TenantId={TenantId} (ErrorCode={ErrorCode}).",
+                "{ResourceLabel} file not found for TenantId={TenantId} (ErrorCode={ErrorCode}, StableErrorCode={StableErrorCode}).",
                 resourceLabel,
                 tenantId,
-                errorCode);
+                errorCode,
+                notFoundStableCode ?? errorCode.ToString());
             throw new ClinicalApplicationException(
                 errorCode,
-                $"{resourceLabel} file for the requested tenant was not found.");
+                $"{resourceLabel} file for the requested tenant was not found.",
+                notFoundStableCode);
         }
 
         string rawContent;
@@ -60,7 +66,8 @@ internal static class TenantSecretFileReader
                 ex.GetType().Name);
             throw new ClinicalApplicationException(
                 errorCode,
-                $"{resourceLabel} file for the requested tenant could not be read.");
+                $"{resourceLabel} file for the requested tenant could not be read.",
+                invalidStableCode);
         }
 
         if (string.IsNullOrWhiteSpace(rawContent))
@@ -72,7 +79,8 @@ internal static class TenantSecretFileReader
                 errorCode);
             throw new ClinicalApplicationException(
                 errorCode,
-                $"{resourceLabel} file for the requested tenant is empty.");
+                $"{resourceLabel} file for the requested tenant is empty.",
+                invalidStableCode);
         }
 
         return rawContent;
@@ -83,13 +91,15 @@ internal static class TenantSecretFileReader
         string? configuredDirectory,
         ClinicalErrorCode errorCode,
         string resourceLabel,
-        ILogger logger)
+        ILogger logger,
+        string? invalidStableCode)
     {
         if (tenantId == Guid.Empty)
         {
             throw new ClinicalApplicationException(
                 errorCode,
-                $"Tenant identifier cannot be empty when resolving {resourceLabel}.");
+                $"Tenant identifier cannot be empty when resolving {resourceLabel}.",
+                invalidStableCode);
         }
 
         if (string.IsNullOrWhiteSpace(configuredDirectory))
@@ -100,7 +110,8 @@ internal static class TenantSecretFileReader
                 errorCode);
             throw new ClinicalApplicationException(
                 errorCode,
-                $"{resourceLabel} directory is not configured.");
+                $"{resourceLabel} directory is not configured.",
+                invalidStableCode);
         }
 
         string baseDirectory;
@@ -117,7 +128,8 @@ internal static class TenantSecretFileReader
                 ex.GetType().Name);
             throw new ClinicalApplicationException(
                 errorCode,
-                $"{resourceLabel} directory configuration is invalid.");
+                $"{resourceLabel} directory configuration is invalid.",
+                invalidStableCode);
         }
 
         if (!Directory.Exists(baseDirectory))
@@ -128,7 +140,8 @@ internal static class TenantSecretFileReader
                 errorCode);
             throw new ClinicalApplicationException(
                 errorCode,
-                $"{resourceLabel} directory does not exist.");
+                $"{resourceLabel} directory does not exist.",
+                invalidStableCode);
         }
 
         return baseDirectory;
@@ -140,7 +153,8 @@ internal static class TenantSecretFileReader
         string expectedFileName,
         ClinicalErrorCode errorCode,
         string resourceLabel,
-        ILogger logger)
+        ILogger logger,
+        string? invalidStableCode)
     {
         var fullFilePath = Path.GetFullPath(Path.Combine(baseDirectory, expectedFileName));
         var normalizedBasePrefix = baseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
@@ -155,7 +169,8 @@ internal static class TenantSecretFileReader
                 errorCode);
             throw new ClinicalApplicationException(
                 errorCode,
-                $"Resolved {resourceLabel} path escaped configured directory.");
+                $"Resolved {resourceLabel} path escaped configured directory.",
+                invalidStableCode);
         }
 
         return fullFilePath;

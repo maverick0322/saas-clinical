@@ -5,6 +5,16 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="Grpc.AspNetCore" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Protobuf Include="..\..\docs\contracts\proto\platform_clinical\v1\platform_clinical.proto"
+              GrpcServices="Both"
+              Link="Protos\platform_clinical.proto" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Clinical.Application\Clinical.Application.csproj" />
     <ProjectReference Include="..\Clinical.Infrastructure\Clinical.Infrastructure.csproj" />
   </ItemGroup>
