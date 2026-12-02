@@ -1,0 +1,33 @@
+syntax = "proto3";
+
+package vital.agenda_reference.v1;
+
+option csharp_namespace = "Saas.Contracts.AgendaReference.V1";
+
+service AgendaReferenceService {
+  rpc GetAppointmentReference(GetAppointmentReferenceRequest)
+      returns (GetAppointmentReferenceResponse);
+}
+
+message GetAppointmentReferenceRequest {
+  string tenant_id = 1;
+  string appointment_id = 2;
+}
+
+message GetAppointmentReferenceResponse {
+  string tenant_id = 1;
+  string appointment_id = 2;
+  string patient_id = 3;
+  string specialist_id = 4;
+  AppointmentStatus status = 5;
+}
+
+enum AppointmentStatus {
+  APPOINTMENT_STATUS_UNSPECIFIED = 0;
+  APPOINTMENT_STATUS_PROGRAMADA = 1;
+  APPOINTMENT_STATUS_CONFIRMADA = 2;
+  APPOINTMENT_STATUS_EN_CURSO = 3;
+  APPOINTMENT_STATUS_COMPLETADA = 4;
+  APPOINTMENT_STATUS_CANCELADA = 5;
+  APPOINTMENT_STATUS_NO_ASISTIO = 6;
+}

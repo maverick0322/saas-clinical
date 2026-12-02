@@ -708,7 +708,7 @@ public sealed class ClinicalFixRegressionIntegrationTests : IAsyncLifetime
             var prep = scope.ServiceProvider.GetRequiredService<EnsureClinicalTenantReadyHandler>();
             var r1 = await prep.HandleAsync(prepCmd, CancellationToken.None);
             Assert.Equal(tenantId, r1.TenantId);
-            Assert.Contains("AddClinicalCareModel", r1.MigrationVersion, StringComparison.Ordinal);
+            Assert.Contains("AddEncounterAppointmentUniqueness", r1.MigrationVersion, StringComparison.Ordinal);
 
             var r2 = await prep.HandleAsync(prepCmd, CancellationToken.None);
             Assert.Equal(r1.MigrationVersion, r2.MigrationVersion);
@@ -726,7 +726,7 @@ public sealed class ClinicalFixRegressionIntegrationTests : IAsyncLifetime
         await using (var dbVerify = _pgFixture.CreateDbContext(pg.VerifyFullConnectionString))
         {
             var applied = (await dbVerify.Database.GetAppliedMigrationsAsync()).ToArray();
-            Assert.Equal(4, applied.Length);
+            Assert.Equal(5, applied.Length);
             Assert.False(dbVerify.Database.HasPendingModelChanges());
             var meta = await dbVerify.TenantMetadata.SingleAsync();
             Assert.Equal(infraRef, meta.InfrastructureResourceRef);

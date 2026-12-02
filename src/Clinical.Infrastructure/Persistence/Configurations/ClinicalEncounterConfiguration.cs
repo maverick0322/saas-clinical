@@ -17,6 +17,7 @@ internal sealed class ClinicalEncounterConfiguration : IEntityTypeConfiguration<
             table.HasCheckConstraint("ck_clinical_encounters_reason_cipher_min_len", "octet_length(reason_cipher) >= 33");
             table.HasCheckConstraint("ck_clinical_encounters_status_valid", "status IN ('EN_CURSO', 'FINALIZADA')");
             table.HasCheckConstraint("ck_clinical_encounters_end_coherence", "(status = 'EN_CURSO' AND ended_at_utc IS NULL) OR (status = 'FINALIZADA' AND ended_at_utc IS NOT NULL AND ended_at_utc >= started_at_utc)");
+            table.HasCheckConstraint("ck_clinical_encounters_appointment_non_zero", "appointment_id IS NULL OR appointment_id <> '00000000-0000-0000-0000-000000000000'");
         });
 
         builder.HasKey(x => x.Id);
@@ -38,6 +39,15 @@ internal sealed class ClinicalEncounterConfiguration : IEntityTypeConfiguration<
 
         builder.HasIndex(x => new { x.SpecialistAccountId, x.Status, x.EndedAtUtc })
             .HasDatabaseName("ix_clinical_encounters_specialist_status");
+
+        builder.HasIndex(x => x.AppointmentId)
+            .HasDatabaseName("ux_clinical_encounters_appointment_id")
+            .IsUnique()
+            .HasFilter("appointment_id IS NOT NULL");
+
+        builder.HasIndex(x => x.EndedAtUtc)
+            .HasDatabaseName("ix_clinical_encounters_completed_ended")
+            .HasFilter("status = 'FINALIZADA'");
 
         builder.HasOne<ClinicalRecordRow>()
             .WithMany()

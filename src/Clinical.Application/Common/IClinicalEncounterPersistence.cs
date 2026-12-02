@@ -16,6 +16,12 @@ public sealed record EncounterStartResult(
 
 public interface IClinicalEncounterPersistence
 {
+    Task<Guid?> GetRecordPatientIdAuthorizedAsync(
+        Guid tenantId,
+        Guid clinicalRecordId,
+        ClinicalPatientAccessScope accessScope,
+        CancellationToken cancellationToken);
+
     Task<EncounterStartResult> StartAsync(
         Guid tenantId,
         Guid clinicalRecordId,

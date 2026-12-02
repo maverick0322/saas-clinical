@@ -9,6 +9,8 @@ using Clinical.Application.Features.ClinicalHistory.RecordBloodType;
 using Clinical.Application.Features.ClinicalRecords.GetClinicalRecordHeader;
 using Clinical.Application.Features.Encounters;
 using Clinical.Application.Features.Indications;
+using Clinical.Application.Features.Interoperability;
+using Clinical.Application.Features.Metrics;
 using Clinical.Application.Features.Notes;
 using Clinical.Application.Features.Patients.CheckDuplicatePatients;
 using Clinical.Application.Features.Patients.GetPatient;
@@ -20,6 +22,7 @@ using Clinical.Application.Features.PrimaryAssignments.AssignInitialPrimarySpeci
 using Clinical.Application.Features.PrimaryAssignments.GetAssignmentHistory;
 using Clinical.Application.Features.PrimaryAssignments.ReassignPrimarySpecialist;
 using Clinical.Application.Features.Tenants.EnsureClinicalTenantReady;
+using Clinical.Application.Features.Timeline;
 using Clinical.Application.Features.TreatingAssignments;
 using Clinical.Infrastructure.Integrations;
 using Clinical.Infrastructure.Multitenancy;
@@ -58,6 +61,7 @@ public static class ClinicalInfrastructureServiceCollectionExtensions
 
         services.AddSingleton<IPlatformTenantAccessClient, GrpcPlatformTenantAccessClient>();
         services.AddSingleton<IIdentityDirectoryClient, GrpcIdentityDirectoryClient>();
+        services.AddSingleton<IAgendaReferenceClient, GrpcAgendaReferenceClient>();
         services.AddScoped<EffectiveAuthorizationResolver>();
 
         services.AddScoped<IClinicalTenantPreparer, PostgreSqlClinicalTenantPreparer>();
@@ -72,6 +76,9 @@ public static class ClinicalInfrastructureServiceCollectionExtensions
         services.AddScoped<IClinicalEncounterPersistence, EfClinicalEncounterPersistence>();
         services.AddScoped<IClinicalNotePersistence, EfClinicalNotePersistence>();
         services.AddScoped<IClinicalIndicationPersistence, EfClinicalIndicationPersistence>();
+        services.AddScoped<IClinicalTimelinePersistence, EfClinicalTimelinePersistence>();
+        services.AddScoped<IClinicalMetricsPersistence, EfClinicalMetricsPersistence>();
+        services.AddScoped<IClinicalInteroperabilityPersistence, EfClinicalInteroperabilityPersistence>();
 
         services.AddScoped<RegisterPatientHandler>();
         services.AddScoped<CheckDuplicatePatientsHandler>();
@@ -92,6 +99,10 @@ public static class ClinicalInfrastructureServiceCollectionExtensions
         services.AddScoped<ClinicalEncounterHandler>();
         services.AddScoped<ClinicalNoteHandler>();
         services.AddScoped<ClinicalIndicationHandler>();
+        services.AddScoped<GetClinicalTimelineHandler>();
+        services.AddScoped<GetClinicEncountersMetricHandler>();
+        services.AddScoped<EvaluateInternalAccessHandler>();
+        services.AddScoped<GetEncounterSummaryHandler>();
 
         services.AddScoped<GetClinicalHistoryHandler>();
         services.AddScoped<RecordBloodTypeHandler>();
@@ -127,6 +138,19 @@ public static class ClinicalInfrastructureServiceCollectionExtensions
             options.InternalServiceKeyFilePath = ReadOrDefault(configuration[$"{s}:{nameof(IdentityGrpcClientOptions.InternalServiceKeyFilePath)}"], options.InternalServiceKeyFilePath);
 
             if (int.TryParse(configuration[$"{s}:{nameof(IdentityGrpcClientOptions.TimeoutSeconds)}"], out var timeoutSeconds))
+            {
+                options.TimeoutSeconds = timeoutSeconds;
+            }
+        });
+
+        services.Configure<AgendaGrpcClientOptions>(options =>
+        {
+            const string s = AgendaGrpcClientOptions.SectionName;
+            options.GrpcAddress = ReadOrDefault(configuration[$"{s}:{nameof(AgendaGrpcClientOptions.GrpcAddress)}"], options.GrpcAddress);
+            options.ServerCaCertificatePath = ReadOrDefault(configuration[$"{s}:{nameof(AgendaGrpcClientOptions.ServerCaCertificatePath)}"], options.ServerCaCertificatePath);
+            options.InternalServiceKeyFilePath = ReadOrDefault(configuration[$"{s}:{nameof(AgendaGrpcClientOptions.InternalServiceKeyFilePath)}"], options.InternalServiceKeyFilePath);
+
+            if (int.TryParse(configuration[$"{s}:{nameof(AgendaGrpcClientOptions.TimeoutSeconds)}"], out var timeoutSeconds))
             {
                 options.TimeoutSeconds = timeoutSeconds;
             }

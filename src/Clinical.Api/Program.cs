@@ -49,7 +49,7 @@ if (internalGrpcOptions.Enabled)
 {
     grpcMaterial = internalGrpcOptions.ValidateAndLoadMaterial();
     builder.Services.AddSingleton(grpcMaterial);
-    builder.Services.AddSingleton(new InternalServiceKeyAuthenticator(grpcMaterial.InternalServiceKeyBytes));
+    builder.Services.AddSingleton(new InternalServiceKeyAuthenticator(grpcMaterial));
     builder.Services.AddGrpc();
 
     builder.WebHost.ConfigureKestrel(kestrel =>
@@ -103,10 +103,14 @@ app.MapPreparationEndpoints();
 app.MapEncounterEndpoints();
 app.MapClinicalNoteEndpoints();
 app.MapIndicationEndpoints();
+app.MapTimelineEndpoints();
+app.MapMetricsEndpoints();
 
 if (internalGrpcOptions.Enabled && grpcMaterial is not null)
 {
     app.MapGrpcService<ClinicalProvisioningGrpcService>();
+    app.MapGrpcService<ClinicalAccessGrpcService>();
+    app.MapGrpcService<ClinicalEncounterGrpcService>();
     app.Logger.LogInformation(
         "Clinical.Api internal TLS gRPC service enabled (Port={GrpcPort}, TlsEnabled=true).",
         grpcMaterial.Port);

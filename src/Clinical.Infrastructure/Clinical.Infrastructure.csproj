@@ -27,6 +27,9 @@
     <Protobuf Include="..\..\docs\contracts\proto\identity_directory\v1\identity_directory.proto"
               GrpcServices="Both"
               Link="Protos\identity_directory.proto" />
+    <Protobuf Include="..\..\docs\contracts\proto\agenda_reference\v1\agenda_reference.proto"
+              GrpcServices="Both"
+              Link="Protos\agenda_reference.proto" />
   </ItemGroup>
 
   <ItemGroup>

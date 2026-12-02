@@ -1,0 +1,78 @@
+syntax = "proto3";
+
+package vital.clinical_access.v1;
+
+option csharp_namespace = "Saas.Contracts.ClinicalAccess.V1";
+
+service ClinicalAccessService {
+  rpc EvaluatePatientAccess(EvaluatePatientAccessRequest)
+      returns (EvaluatePatientAccessResponse);
+  rpc GetAuthorizedPatientScope(GetAuthorizedPatientScopeRequest)
+      returns (GetAuthorizedPatientScopeResponse);
+}
+
+message EvaluatePatientAccessRequest {
+  string tenant_id = 1;
+  string actor_account_id = 2;
+  string claimed_role = 3;
+  string patient_id = 4;
+  string record_id = 5;
+  string encounter_id = 6;
+  ClinicalAccessCapability capability = 7;
+}
+
+message EvaluatePatientAccessResponse {
+  AccessEvaluationOutcome outcome = 1;
+  string reason_code = 2;
+  string reason_message = 3;
+  string resolved_record_id = 4;
+  AccessBasis access_basis = 5;
+}
+
+message GetAuthorizedPatientScopeRequest {
+  string tenant_id = 1;
+  string actor_account_id = 2;
+  string claimed_role = 3;
+  ClinicalAccessCapability capability = 4;
+}
+
+message GetAuthorizedPatientScopeResponse {
+  AuthorizedScopeKind scope_kind = 1;
+  repeated string allowed_patient_ids = 2;
+  int32 max_scope_limit = 3;
+}
+
+enum ClinicalAccessCapability {
+  CLINICAL_ACCESS_CAPABILITY_UNSPECIFIED = 0;
+  AGENDA_LIST_APPOINTMENTS = 1;
+  AGENDA_READ_APPOINTMENT = 2;
+  AGENDA_MANAGE_APPOINTMENT = 3;
+  BILLING_READ_PATIENT_BILLING = 4;
+  BILLING_MANAGE_BILLING = 5;
+  DOCUMENTS_READ_STUDY = 6;
+  DOCUMENTS_UPLOAD_STUDY = 7;
+}
+
+enum AccessEvaluationOutcome {
+  ACCESS_EVALUATION_OUTCOME_UNSPECIFIED = 0;
+  ALLOWED = 1;
+  DENIED = 2;
+  PATIENT_NOT_FOUND = 3;
+  ENCOUNTER_NOT_FOUND = 4;
+}
+
+enum AccessBasis {
+  ACCESS_BASIS_UNSPECIFIED = 0;
+  PRIMARY_SPECIALIST = 1;
+  TREATING_SPECIALIST = 2;
+  AUXILIAR_LINKED_SPECIALIST = 3;
+  ADMIN_CLINICA_ADMINISTRATIVE = 4;
+  ADMIN_UNASSIGNED_INITIAL_APPOINTMENT = 5;
+}
+
+enum AuthorizedScopeKind {
+  AUTHORIZED_SCOPE_KIND_UNSPECIFIED = 0;
+  ALL_TENANT_PATIENTS = 1;
+  RESTRICTED_PATIENT_SET = 2;
+  EMPTY = 3;
+}
