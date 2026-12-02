@@ -53,7 +53,6 @@ public sealed class HealthEndpointsTests(WebApplicationFactory<Program> factory)
     [InlineData("/health/unknown")]
     [InlineData("/")]
     [InlineData("/weatherforecast")]
-    [InlineData("/v1/patients")]
     [InlineData("/api/patients")]
     public async Task GetUnmappedOrSpeculativeRoutes_ReturnNotFound(string path)
     {

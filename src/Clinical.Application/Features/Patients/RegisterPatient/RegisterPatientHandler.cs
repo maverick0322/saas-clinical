@@ -1,3 +1,4 @@
+using Clinical.Application.Authorization;
 using Clinical.Application.Common;
 using Clinical.Domain.ClinicalRecords;
 using Clinical.Domain.Patients;
@@ -62,9 +63,66 @@ public sealed class RegisterPatientHandler(
     IPatientPersistence persistence,
     TimeProvider timeProvider)
 {
-    public async Task<RegisterPatientResult> HandleAsync(
+    public Task<RegisterPatientResult> HandleAsync(
         TenantExecutionContext context,
         RegisterPatientCommand command,
+        CancellationToken cancellationToken) =>
+        RegisterCoreAsync(context, command, auditEventFactory: null, cancellationToken);
+
+    public async Task<RegisterPatientResult> HandleAuthorizedAsync(
+        ClinicalAuthorizationContext authorization,
+        RegisterPatientCommand command,
+        IClinicalAuditWriter auditWriter,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(authorization);
+        ArgumentNullException.ThrowIfNull(command);
+        ArgumentNullException.ThrowIfNull(auditWriter);
+
+        try
+        {
+            ClinicalAuthorizationPolicy.EnsureCanRegisterPatient(authorization);
+        }
+        catch (ClinicalApplicationException ex)
+        {
+            await auditWriter.WriteAsync(
+                authorization.TenantId,
+                new ClinicalAuditEvent(
+                    Guid.CreateVersion7(),
+                    timeProvider.GetUtcNow(),
+                    authorization.AccountId,
+                    authorization.Role.ToString(),
+                    "REGISTER_PATIENT",
+                    "Patient",
+                    null,
+                    ClinicalAuditOutcome.Denied,
+                    ex.StableErrorCode ?? ex.ErrorCode.ToString(),
+                    authorization.CorrelationId),
+                cancellationToken);
+            throw;
+        }
+
+        return await RegisterCoreAsync(
+            authorization.ToExecutionContext(),
+            command,
+            (patientId, nowUtc) => new ClinicalAuditEvent(
+                Guid.CreateVersion7(),
+                nowUtc,
+                authorization.AccountId,
+                authorization.Role.ToString(),
+                "REGISTER_PATIENT",
+                "Patient",
+                patientId,
+                ClinicalAuditOutcome.Succeeded,
+                null,
+                authorization.CorrelationId),
+            cancellationToken);
+    }
+
+    private async Task<RegisterPatientResult> RegisterCoreAsync(
+        TenantExecutionContext context,
+        RegisterPatientCommand command,
+        Func<Guid, DateTimeOffset, ClinicalAuditEvent>? auditEventFactory,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -99,6 +157,7 @@ public sealed class RegisterPatientHandler(
             context.ActorAccountId,
             concurrencyStamp);
 
+        var auditEvent = auditEventFactory?.Invoke(patientId, nowUtc);
         var (patient, record) = await persistence.RegisterWithClinicalRecordAsync(
             context,
             patientCode =>
@@ -131,7 +190,8 @@ public sealed class RegisterPatientHandler(
 
                 return (createdPatient, createdRecord);
             },
-            cancellationToken);
+            cancellationToken,
+            auditEvent);
 
         return new RegisterPatientResult(
             patient.Id,

@@ -1,15 +1,21 @@
+using Clinical.Application.Authorization;
 using Clinical.Application.Common;
 using Clinical.Application.Features.ClinicalHistory.AddAllergy;
 using Clinical.Application.Features.ClinicalHistory.AddMedicalHistoryEntry;
 using Clinical.Application.Features.ClinicalHistory.DeclareNoKnownAllergies;
 using Clinical.Application.Features.ClinicalHistory.GetClinicalHistory;
 using Clinical.Application.Features.ClinicalHistory.RecordBloodType;
+using Clinical.Application.Features.ClinicalRecords.GetClinicalRecordHeader;
 using Clinical.Application.Features.Patients.CheckDuplicatePatients;
 using Clinical.Application.Features.Patients.GetPatient;
 using Clinical.Application.Features.Patients.RegisterPatient;
 using Clinical.Application.Features.Patients.SearchPatients;
 using Clinical.Application.Features.Patients.UpdatePatientAdministrative;
+using Clinical.Application.Features.PrimaryAssignments.AssignInitialPrimarySpecialist;
+using Clinical.Application.Features.PrimaryAssignments.GetAssignmentHistory;
+using Clinical.Application.Features.PrimaryAssignments.ReassignPrimarySpecialist;
 using Clinical.Application.Features.Tenants.EnsureClinicalTenantReady;
+using Clinical.Infrastructure.Integrations;
 using Clinical.Infrastructure.Multitenancy;
 using Clinical.Infrastructure.Persistence;
 using Clinical.Infrastructure.Security;
@@ -34,6 +40,7 @@ public static class ClinicalInfrastructureServiceCollectionExtensions
         services.AddSingleton(TimeProvider.System);
         ConfigureTenantDatabasesOptions(services, configuration);
         ConfigureTenantEncryptionOptions(services, configuration);
+        ConfigureExternalGrpcOptions(services, configuration);
 
         services.AddSingleton<ITenantDestinationPolicy, StandardCnpgDestinationPolicy>();
         services.AddSingleton<PostgreSqlTlsTrustResolver>();
@@ -43,10 +50,16 @@ public static class ClinicalInfrastructureServiceCollectionExtensions
         services.AddSingleton<ClinicalFieldProtector>();
         services.AddSingleton<TenantDatabaseSessionFactory>();
 
+        services.AddSingleton<IPlatformTenantAccessClient, GrpcPlatformTenantAccessClient>();
+        services.AddSingleton<IIdentityDirectoryClient, GrpcIdentityDirectoryClient>();
+        services.AddScoped<EffectiveAuthorizationResolver>();
+
         services.AddScoped<IClinicalTenantPreparer, PostgreSqlClinicalTenantPreparer>();
         services.AddScoped<EnsureClinicalTenantReadyHandler>();
 
+        services.AddScoped<IClinicalAuditWriter, EfClinicalAuditWriter>();
         services.AddScoped<IPatientPersistence, EfPatientPersistence>();
+        services.AddScoped<IPrimaryAssignmentPersistence, EfPrimaryAssignmentPersistence>();
         services.AddScoped<IClinicalHistoryPersistence, EfClinicalHistoryPersistence>();
 
         services.AddScoped<RegisterPatientHandler>();
@@ -55,6 +68,11 @@ public static class ClinicalInfrastructureServiceCollectionExtensions
         services.AddScoped<GetPatientHandler>();
         services.AddScoped<UpdatePatientAdministrativeHandler>();
 
+        services.AddScoped<GetClinicalRecordHeaderHandler>();
+        services.AddScoped<AssignInitialPrimarySpecialistHandler>();
+        services.AddScoped<ReassignPrimarySpecialistHandler>();
+        services.AddScoped<GetAssignmentHistoryHandler>();
+
         services.AddScoped<GetClinicalHistoryHandler>();
         services.AddScoped<RecordBloodTypeHandler>();
         services.AddScoped<DeclareNoKnownAllergiesHandler>();
@@ -62,6 +80,37 @@ public static class ClinicalInfrastructureServiceCollectionExtensions
         services.AddScoped<AddMedicalHistoryEntryHandler>();
 
         return services;
+    }
+
+    private static void ConfigureExternalGrpcOptions(
+        IServiceCollection services,
+        IConfiguration configuration)
+    {
+        services.Configure<PlatformGrpcClientOptions>(options =>
+        {
+            const string s = PlatformGrpcClientOptions.SectionName;
+            options.GrpcAddress = ReadOrDefault(configuration[$"{s}:{nameof(PlatformGrpcClientOptions.GrpcAddress)}"], options.GrpcAddress);
+            options.ServerCaCertificatePath = ReadOrDefault(configuration[$"{s}:{nameof(PlatformGrpcClientOptions.ServerCaCertificatePath)}"], options.ServerCaCertificatePath);
+            options.InternalServiceKeyFilePath = ReadOrDefault(configuration[$"{s}:{nameof(PlatformGrpcClientOptions.InternalServiceKeyFilePath)}"], options.InternalServiceKeyFilePath);
+
+            if (int.TryParse(configuration[$"{s}:{nameof(PlatformGrpcClientOptions.TimeoutSeconds)}"], out var timeoutSeconds))
+            {
+                options.TimeoutSeconds = timeoutSeconds;
+            }
+        });
+
+        services.Configure<IdentityGrpcClientOptions>(options =>
+        {
+            const string s = IdentityGrpcClientOptions.SectionName;
+            options.GrpcAddress = ReadOrDefault(configuration[$"{s}:{nameof(IdentityGrpcClientOptions.GrpcAddress)}"], options.GrpcAddress);
+            options.ServerCaCertificatePath = ReadOrDefault(configuration[$"{s}:{nameof(IdentityGrpcClientOptions.ServerCaCertificatePath)}"], options.ServerCaCertificatePath);
+            options.InternalServiceKeyFilePath = ReadOrDefault(configuration[$"{s}:{nameof(IdentityGrpcClientOptions.InternalServiceKeyFilePath)}"], options.InternalServiceKeyFilePath);
+
+            if (int.TryParse(configuration[$"{s}:{nameof(IdentityGrpcClientOptions.TimeoutSeconds)}"], out var timeoutSeconds))
+            {
+                options.TimeoutSeconds = timeoutSeconds;
+            }
+        });
     }
 
     private static void ConfigureTenantDatabasesOptions(

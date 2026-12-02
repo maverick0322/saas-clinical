@@ -1,13 +1,41 @@
+using System.IdentityModel.Tokens.Jwt;
 using System.Text.Json;
+using Clinical.Api.Auth;
+using Clinical.Api.Endpoints;
 using Clinical.Api.Grpc;
+using Clinical.Api.Http;
 using Clinical.Infrastructure.DependencyInjection;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Options;
 
 var builder = WebApplication.CreateBuilder(args);
 
+JwtSecurityTokenHandler.DefaultMapInboundClaims = false;
+
 builder.Services.AddClinicalCore(builder.Configuration);
+builder.Services.AddScoped<ClinicalAuthorizationRequestExecutor>();
+builder.Services.AddProblemDetails();
+builder.Services.AddExceptionHandler<ClinicalHttpExceptionHandler>();
+builder.Services.AddOpenApi();
+
+builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer();
+
+builder.Services
+    .AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme)
+    .Configure<IConfiguration>((options, configuration) =>
+    {
+        var jwtOptions = new ClinicalJwtOptions();
+        configuration.GetSection(ClinicalJwtOptions.SectionName).Bind(jwtOptions);
+        options.MapInboundClaims = false;
+        options.TokenValidationParameters = jwtOptions.CreateTokenValidationParameters();
+    });
+
+builder.Services.AddAuthorization();
 
 builder.Services
     .AddHealthChecks()
@@ -42,19 +70,33 @@ if (internalGrpcOptions.Enabled)
 
 var app = builder.Build();
 
+ValidateJwtConfigurationAtStartup(app);
+
+app.UseExceptionHandler();
+app.UseAuthentication();
+app.UseAuthorization();
+
+if (app.Environment.IsDevelopment() || app.Configuration.GetValue("OpenApi:Enabled", false))
+{
+    app.MapOpenApi("/openapi/v1.json");
+}
+
 // Technical probes report process availability only ("process-only").
 // They do not imply PostgreSQL connectivity, tenant provisioning, or clinical readiness.
 app.MapHealthChecks("/health/live", new HealthCheckOptions
 {
     Predicate = check => check.Tags.Contains("live"),
     ResponseWriter = (context, report) => WriteHealthResponseAsync(context, report, probe: "live", scope: "process-only")
-});
+}).AllowAnonymous();
 
 app.MapHealthChecks("/health/ready", new HealthCheckOptions
 {
     Predicate = check => check.Tags.Contains("ready"),
     ResponseWriter = (context, report) => WriteHealthResponseAsync(context, report, probe: "ready", scope: "process-only")
-});
+}).AllowAnonymous();
+
+app.MapPatientEndpoints();
+app.MapClinicalRecordEndpoints();
 
 if (internalGrpcOptions.Enabled && grpcMaterial is not null)
 {
@@ -98,6 +140,32 @@ static Task WriteHealthResponseAsync(HttpContext context, HealthReport report, s
     };
 
     return context.Response.WriteAsync(JsonSerializer.Serialize(payload), context.RequestAborted);
+}
+
+static void ValidateJwtConfigurationAtStartup(WebApplication app)
+{
+    var jwtOptions = new ClinicalJwtOptions();
+    app.Configuration.GetSection(ClinicalJwtOptions.SectionName).Bind(jwtOptions);
+
+    try
+    {
+        _ = app.Services
+            .GetRequiredService<IOptionsMonitor<JwtBearerOptions>>()
+            .Get(JwtBearerDefaults.AuthenticationScheme);
+    }
+    catch (Exception ex)
+    {
+        app.Logger.LogCritical(
+            "Clinical.Api failed JWT configuration validation at startup ({ExceptionType}).",
+            ex.GetType().Name);
+        throw;
+    }
+
+    if (!jwtOptions.AuthenticationEnabled)
+    {
+        app.Logger.LogWarning(
+            "Clinical JWT authentication is explicitly disabled (Jwt:AuthenticationEnabled=false). Protected clinical endpoints will reject all requests.");
+    }
 }
 
 public partial class Program;
