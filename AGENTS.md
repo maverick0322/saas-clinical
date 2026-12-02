@@ -323,7 +323,7 @@ Consultar las versiones exactas de los contratos y verificar cambios posteriores
 
 AGENTS.md es la fuente canónica de instrucciones de este repositorio.
 
-CLAUDE.md importa AGENTS.md. GEMINI.md se conserva como referencia histórica y no sustituye las instrucciones vigentes.
+CLAUDE.md importa AGENTS.md. GEMINI.md contiene una copia sincronizada de las instrucciones vigentes para Gemini. Mantener ambos documentos equivalentes y actualizar los dos cuando cambien las reglas del proyecto.
 
 ### 12.1. Organización del trabajo
 

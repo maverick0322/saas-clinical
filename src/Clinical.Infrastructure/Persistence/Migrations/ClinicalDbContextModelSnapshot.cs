@@ -85,6 +85,74 @@ namespace Clinical.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Clinical.Infrastructure.Persistence.Records.ClinicalAuditEventRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid>("ActorAccountId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("actor_account_id");
+
+                    b.Property<string>("ActorRole")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("actor_role");
+
+                    b.Property<string>("CorrelationId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("correlation_id");
+
+                    b.Property<DateTimeOffset>("OccurredAtUtc")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("occurred_at_utc");
+
+                    b.Property<string>("Operation")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("operation");
+
+                    b.Property<string>("Outcome")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)")
+                        .HasColumnName("outcome");
+
+                    b.Property<string>("ReasonCode")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("reason_code");
+
+                    b.Property<Guid?>("ResourceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("resource_id");
+
+                    b.Property<string>("ResourceType")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("resource_type");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OccurredAtUtc")
+                        .HasDatabaseName("ix_clinical_audit_events_occurred_at");
+
+                    b.HasIndex("ResourceType", "ResourceId")
+                        .HasDatabaseName("ix_clinical_audit_events_resource");
+
+                    b.ToTable("clinical_audit_events", "clinical", t =>
+                        {
+                            t.HasCheckConstraint("ck_clinical_audit_events_actor_non_zero", "actor_account_id <> '00000000-0000-0000-0000-000000000000'");
+
+                            t.HasCheckConstraint("ck_clinical_audit_events_id_non_zero", "id <> '00000000-0000-0000-0000-000000000000'");
+                        });
+                });
+
             modelBuilder.Entity("Clinical.Infrastructure.Persistence.Records.ClinicalHistoryRow", b =>
                 {
                     b.Property<Guid>("ClinicalRecordId")
@@ -404,6 +472,63 @@ namespace Clinical.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Clinical.Infrastructure.Persistence.Records.PrimarySpecialistAssignmentRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset>("AssignedAtUtc")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("assigned_at_utc");
+
+                    b.Property<Guid>("AssignedByAccountId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("assigned_by_account_id");
+
+                    b.Property<Guid>("ClinicalRecordId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("clinical_record_id");
+
+                    b.Property<DateTimeOffset?>("EndedAtUtc")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("ended_at_utc");
+
+                    b.Property<Guid?>("EndedByAccountId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("ended_by_account_id");
+
+                    b.Property<Guid>("SpecialistAccountId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("specialist_account_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ClinicalRecordId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_primary_assignments_active_record")
+                        .HasFilter("ended_at_utc IS NULL");
+
+                    b.HasIndex("ClinicalRecordId", "AssignedAtUtc")
+                        .HasDatabaseName("ix_primary_assignments_record_history");
+
+                    b.HasIndex("SpecialistAccountId", "EndedAtUtc")
+                        .HasDatabaseName("ix_primary_assignments_specialist_active");
+
+                    b.ToTable("primary_specialist_assignments", "clinical", t =>
+                        {
+                            t.HasCheckConstraint("ck_primary_assignments_assigned_by_non_zero", "assigned_by_account_id <> '00000000-0000-0000-0000-000000000000'");
+
+                            t.HasCheckConstraint("ck_primary_assignments_end_coherence", "(ended_at_utc IS NULL AND ended_by_account_id IS NULL)\nOR\n(\n    ended_at_utc IS NOT NULL\n    AND ended_by_account_id IS NOT NULL\n    AND ended_by_account_id <> '00000000-0000-0000-0000-000000000000'\n    AND ended_at_utc >= assigned_at_utc\n)");
+
+                            t.HasCheckConstraint("ck_primary_assignments_id_non_zero", "id <> '00000000-0000-0000-0000-000000000000'");
+
+                            t.HasCheckConstraint("ck_primary_assignments_record_id_non_zero", "clinical_record_id <> '00000000-0000-0000-0000-000000000000'");
+
+                            t.HasCheckConstraint("ck_primary_assignments_specialist_id_non_zero", "specialist_account_id <> '00000000-0000-0000-0000-000000000000'");
+                        });
+                });
+
             modelBuilder.Entity("Clinical.Infrastructure.Persistence.Records.TenantMetadataRow", b =>
                 {
                     b.Property<short>("SingletonId")
@@ -490,6 +615,16 @@ namespace Clinical.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_medical_history_entries_clinical_histories_clinical_record_id");
+                });
+
+            modelBuilder.Entity("Clinical.Infrastructure.Persistence.Records.PrimarySpecialistAssignmentRow", b =>
+                {
+                    b.HasOne("Clinical.Infrastructure.Persistence.Records.ClinicalRecordRow", null)
+                        .WithMany()
+                        .HasForeignKey("ClinicalRecordId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_primary_assignments_clinical_records_record_id");
                 });
 #pragma warning restore 612, 618
         }

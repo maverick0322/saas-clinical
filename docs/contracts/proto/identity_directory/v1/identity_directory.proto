@@ -1,0 +1,69 @@
+syntax = "proto3";
+
+package vital.identity_directory.v1;
+
+option csharp_namespace = "Saas.Contracts.IdentityDirectory.V1";
+
+service IdentityDirectoryService {
+  // Devuelve el contexto organizacional vigente de una cuenta de clínica para decisiones de autorización.
+  // No realiza introspección de sesiones JWT ni autorización clínica por recurso, ni consulta a Platform.
+  rpc GetAccountAuthorizationContext (GetAccountAuthorizationContextRequest)
+      returns (GetAccountAuthorizationContextResponse);
+
+  // Devuelve la referencia mínima de un especialista perteneciente al tenant indicado.
+  // Devuelve el especialista aunque active=false para soportar validaciones de pertenencia histórica (Agenda).
+  rpc GetSpecialist (GetSpecialistRequest)
+      returns (GetSpecialistResponse);
+}
+
+enum OrganizationalRole {
+  ORGANIZATIONAL_ROLE_UNSPECIFIED = 0;
+  ORGANIZATIONAL_ROLE_ADMIN_CLINICA = 1;
+  ORGANIZATIONAL_ROLE_ESPECIALISTA = 2;
+  ORGANIZATIONAL_ROLE_AUXILIAR = 3;
+}
+
+message StaffPermissionsSnapshot {
+  bool can_prescribe = 1;
+  bool can_register_patients = 2;
+  bool can_assign_initial_primary = 3;
+  bool can_upload_studies = 4;
+}
+
+message ProfessionalAttributionSummary {
+  string license_code = 1;
+  string title = 2;
+}
+
+message GetAccountAuthorizationContextRequest {
+  string tenant_id = 1;
+  string account_id = 2;
+}
+
+message GetAccountAuthorizationContextResponse {
+  string account_id = 1;
+  string tenant_id = 2;
+  OrganizationalRole role = 3;
+  bool active = 4;
+  bool must_change_password = 5;
+  StaffPermissionsSnapshot permissions = 6;
+  // Solo poblado cuando role == ORGANIZATIONAL_ROLE_AUXILIAR; vacío en otros roles.
+  repeated string linked_specialist_ids = 7;
+  // Opcional; solo presente cuando role == ORGANIZATIONAL_ROLE_ESPECIALISTA y tiene atribución registrada.
+  ProfessionalAttributionSummary professional_attribution = 8;
+}
+
+message GetSpecialistRequest {
+  string tenant_id = 1;
+  string specialist_id = 2;
+}
+
+message GetSpecialistResponse {
+  string specialist_id = 1;
+  string tenant_id = 2;
+  bool active = 3;
+  string full_name = 4;
+  string specialty = 5;
+  bool can_prescribe = 6;
+  ProfessionalAttributionSummary professional_attribution = 7;
+}

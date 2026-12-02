@@ -1,3 +1,4 @@
+using Clinical.Application.Authorization;
 using Clinical.Application.Common;
 using Clinical.Domain.ClinicalRecords;
 using Clinical.Domain.Common;
@@ -17,7 +18,8 @@ internal sealed class EfPatientPersistence(
     public async Task<(Patient Patient, ClinicalRecord ClinicalRecord)> RegisterWithClinicalRecordAsync(
         TenantExecutionContext context,
         Func<string, (Patient Patient, ClinicalRecord ClinicalRecord)> factory,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ClinicalAuditEvent? auditEvent = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(factory);
@@ -59,6 +61,11 @@ internal sealed class EfPatientPersistence(
 
                         session.DbContext.Patients.Add(patientRow);
                         session.DbContext.ClinicalRecords.Add(recordRow);
+                        if (auditEvent is not null)
+                        {
+                            session.DbContext.ClinicalAuditEvents.Add(EfClinicalAuditWriter.ToRow(auditEvent));
+                        }
+
                         await session.DbContext.SaveChangesAsync(txCt);
 
                         return (patient, clinicalRecord);
@@ -71,9 +78,15 @@ internal sealed class EfPatientPersistence(
     public async Task<PatientRecordLookup?> GetByIdAsync(
         TenantExecutionContext context,
         Guid patientId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ClinicalPatientAccessScope? accessScope = null)
     {
         ArgumentNullException.ThrowIfNull(context);
+
+        if (accessScope is { AllowAllTenantPatients: false } && accessScope.AllowedSpecialistIds.Count == 0)
+        {
+            return null;
+        }
 
         return await ClinicalTransactionExecutor.ExecuteOperationAsync(
             context.TenantId,
@@ -85,12 +98,22 @@ internal sealed class EfPatientPersistence(
             {
                 await using var session = await sessionFactory.OpenVerifiedSessionAsync(context.TenantId, ct);
 
-                var joined = await (
+                var query =
                     from p in session.DbContext.Patients.AsNoTracking()
                     join r in session.DbContext.ClinicalRecords.AsNoTracking() on p.Id equals r.PatientId
                     where p.Id == patientId
-                    select new { Patient = p, ClinicalRecordId = r.Id })
-                    .SingleOrDefaultAsync(ct);
+                    select new { Patient = p, ClinicalRecordId = r.Id };
+
+                if (accessScope is { AllowAllTenantPatients: false })
+                {
+                    var allowedIds = accessScope.AllowedSpecialistIds.ToArray();
+                    query = query.Where(x => session.DbContext.PrimarySpecialistAssignments.Any(
+                        a => a.ClinicalRecordId == x.ClinicalRecordId
+                            && a.EndedAtUtc == null
+                            && allowedIds.Contains(a.SpecialistAccountId)));
+                }
+
+                var joined = await query.SingleOrDefaultAsync(ct);
 
                 if (joined is null)
                 {
@@ -141,10 +164,16 @@ internal sealed class EfPatientPersistence(
     public async Task<PatientSearchPage> SearchAsync(
         TenantExecutionContext context,
         PatientSearchCriteria criteria,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ClinicalPatientAccessScope? accessScope = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(criteria);
+
+        if (accessScope is { AllowAllTenantPatients: false } && accessScope.AllowedSpecialistIds.Count == 0)
+        {
+            return new PatientSearchPage([], 0, criteria.Page, criteria.PageSize);
+        }
 
         return await ClinicalTransactionExecutor.ExecuteOperationAsync(
             context.TenantId,
@@ -170,6 +199,15 @@ internal sealed class EfPatientPersistence(
                         p.SearchName,
                         p.BirthDateCipher
                     };
+
+                if (accessScope is { AllowAllTenantPatients: false })
+                {
+                    var allowedIds = accessScope.AllowedSpecialistIds.ToArray();
+                    query = query.Where(x => session.DbContext.PrimarySpecialistAssignments.Any(
+                        a => a.ClinicalRecordId == x.ClinicalRecordId
+                            && a.EndedAtUtc == null
+                            && allowedIds.Contains(a.SpecialistAccountId)));
+                }
 
                 if (!string.IsNullOrWhiteSpace(criteria.ExactPatientCode))
                 {
@@ -219,9 +257,15 @@ internal sealed class EfPatientPersistence(
         TenantExecutionContext context,
         string normalizedSearchName,
         int maxCandidates,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ClinicalPatientAccessScope? accessScope = null)
     {
         ArgumentNullException.ThrowIfNull(context);
+
+        if (accessScope is { AllowAllTenantPatients: false } && accessScope.AllowedSpecialistIds.Count == 0)
+        {
+            return new DuplicateCandidatesPage([], false);
+        }
 
         return await ClinicalTransactionExecutor.ExecuteOperationAsync(
             context.TenantId,
@@ -233,11 +277,10 @@ internal sealed class EfPatientPersistence(
             {
                 await using var session = await sessionFactory.OpenVerifiedSessionAsync(context.TenantId, ct);
 
-                var rows = await (
+                var query =
                     from p in session.DbContext.Patients.AsNoTracking()
                     join r in session.DbContext.ClinicalRecords.AsNoTracking() on p.Id equals r.PatientId
                     where p.SearchName == normalizedSearchName
-                    orderby p.PatientCode
                     select new
                     {
                         p.Id,
@@ -247,7 +290,19 @@ internal sealed class EfPatientPersistence(
                         p.FirstSurname,
                         p.SecondSurname,
                         p.BirthDateCipher
-                    })
+                    };
+
+                if (accessScope is { AllowAllTenantPatients: false })
+                {
+                    var allowedIds = accessScope.AllowedSpecialistIds.ToArray();
+                    query = query.Where(x => session.DbContext.PrimarySpecialistAssignments.Any(
+                        a => a.ClinicalRecordId == x.ClinicalRecordId
+                            && a.EndedAtUtc == null
+                            && allowedIds.Contains(a.SpecialistAccountId)));
+                }
+
+                var rows = await query
+                    .OrderBy(x => x.PatientCode)
                     .Take(maxCandidates + 1)
                     .ToListAsync(ct);
 
@@ -280,10 +335,20 @@ internal sealed class EfPatientPersistence(
         Guid patientId,
         Guid expectedConcurrencyStamp,
         Action<Patient> applyUpdate,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ClinicalAuditEvent? auditEvent = null,
+        ClinicalPatientAccessScope? accessScope = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(applyUpdate);
+
+        if (accessScope is { AllowAllTenantPatients: false } && accessScope.AllowedSpecialistIds.Count == 0)
+        {
+            throw new ClinicalApplicationException(
+                ClinicalErrorCode.NotFound,
+                "The requested clinical resource was not found.",
+                "CLINICAL_RESOURCE_NOT_FOUND");
+        }
 
         return await ClinicalTransactionExecutor.ExecuteOperationAsync(
             context.TenantId,
@@ -296,36 +361,80 @@ internal sealed class EfPatientPersistence(
                 await using var session = await sessionFactory.OpenVerifiedSessionAsync(context.TenantId, ct);
                 var writeKey = session.KeyScope.GetWriteKey();
 
-                var row = await session.DbContext.Patients
-                    .SingleOrDefaultAsync(x => x.Id == patientId, ct);
+                return await ClinicalTransactionExecutor.ExecuteWriteTransactionAsync(
+                    session.DbContext,
+                    context.TenantId,
+                    "update patient administrative data",
+                    "Patient administrative data was modified concurrently.",
+                    "Failed to update patient administrative data.",
+                    logger,
+                    async txCt =>
+                    {
+                        var clinicalRecordId = await session.DbContext.ClinicalRecords
+                            .FromSqlInterpolated($"SELECT * FROM clinical.clinical_records WHERE patient_id = {patientId} FOR UPDATE")
+                            .Select(r => r.Id)
+                            .SingleOrDefaultAsync(txCt);
 
-                if (row is null)
-                {
-                    throw new ClinicalApplicationException(ClinicalErrorCode.NotFound, "Patient was not found.");
-                }
+                        if (clinicalRecordId == Guid.Empty)
+                        {
+                            throw new ClinicalApplicationException(
+                                ClinicalErrorCode.NotFound,
+                                "The requested clinical resource was not found.",
+                                "CLINICAL_RESOURCE_NOT_FOUND");
+                        }
 
-                var clinicalRecordId = await session.DbContext.ClinicalRecords
-                    .AsNoTracking()
-                    .Where(r => r.PatientId == patientId)
-                    .Select(r => r.Id)
-                    .SingleAsync(ct);
+                        if (accessScope is { AllowAllTenantPatients: false })
+                        {
+                            var allowedIds = accessScope.AllowedSpecialistIds.ToArray();
+                            var isAccessible = await session.DbContext.PrimarySpecialistAssignments
+                                .AnyAsync(
+                                    a => a.ClinicalRecordId == clinicalRecordId
+                                        && a.EndedAtUtc == null
+                                        && allowedIds.Contains(a.SpecialistAccountId),
+                                    txCt);
 
-                if (row.ConcurrencyStamp != expectedConcurrencyStamp)
-                {
-                    throw new ClinicalApplicationException(
-                        ClinicalErrorCode.ConcurrencyConflict,
-                        "Patient administrative data was modified concurrently.");
-                }
+                            if (!isAccessible)
+                            {
+                                throw new ClinicalApplicationException(
+                                    ClinicalErrorCode.NotFound,
+                                    "The requested clinical resource was not found.",
+                                    "CLINICAL_RESOURCE_NOT_FOUND");
+                            }
+                        }
 
-                var previous = DecryptPatientRow(context.TenantId, session.KeyScope, row);
-                var updated = DecryptPatientRow(context.TenantId, session.KeyScope, row);
-                applyUpdate(updated);
+                        var row = await session.DbContext.Patients
+                            .SingleOrDefaultAsync(x => x.Id == patientId, txCt);
 
-                session.DbContext.Entry(row).Property(x => x.ConcurrencyStamp).OriginalValue = expectedConcurrencyStamp;
-                ApplyUpdatedPatientFields(context.TenantId, writeKey, previous, updated, row);
+                        if (row is null)
+                        {
+                            throw new ClinicalApplicationException(
+                                ClinicalErrorCode.NotFound,
+                                "The requested clinical resource was not found.",
+                                "CLINICAL_RESOURCE_NOT_FOUND");
+                        }
 
-                await session.DbContext.SaveChangesAsync(ct);
-                return new PatientRecordLookup(updated, clinicalRecordId);
+                        if (row.ConcurrencyStamp != expectedConcurrencyStamp)
+                        {
+                            throw new ClinicalApplicationException(
+                                ClinicalErrorCode.ConcurrencyConflict,
+                                "Patient administrative data was modified concurrently.");
+                        }
+
+                        var previous = DecryptPatientRow(context.TenantId, session.KeyScope, row);
+                        var updated = DecryptPatientRow(context.TenantId, session.KeyScope, row);
+                        applyUpdate(updated);
+
+                        session.DbContext.Entry(row).Property(x => x.ConcurrencyStamp).OriginalValue = expectedConcurrencyStamp;
+                        ApplyUpdatedPatientFields(context.TenantId, writeKey, previous, updated, row);
+                        if (auditEvent is not null)
+                        {
+                            session.DbContext.ClinicalAuditEvents.Add(EfClinicalAuditWriter.ToRow(auditEvent));
+                        }
+
+                        await session.DbContext.SaveChangesAsync(txCt);
+                        return new PatientRecordLookup(updated, clinicalRecordId);
+                    },
+                    ct);
             },
             cancellationToken);
     }

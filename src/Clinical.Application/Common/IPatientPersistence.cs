@@ -1,3 +1,4 @@
+using Clinical.Application.Authorization;
 using Clinical.Domain.ClinicalRecords;
 using Clinical.Domain.Patients;
 
@@ -40,12 +41,14 @@ public interface IPatientPersistence
     Task<(Patient Patient, ClinicalRecord ClinicalRecord)> RegisterWithClinicalRecordAsync(
         TenantExecutionContext context,
         Func<string, (Patient Patient, ClinicalRecord ClinicalRecord)> factory,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        ClinicalAuditEvent? auditEvent = null);
 
     Task<PatientRecordLookup?> GetByIdAsync(
         TenantExecutionContext context,
         Guid patientId,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        ClinicalPatientAccessScope? accessScope = null);
 
     Task<PatientRecordLookup?> GetByCodeAsync(
         TenantExecutionContext context,
@@ -55,18 +58,22 @@ public interface IPatientPersistence
     Task<PatientSearchPage> SearchAsync(
         TenantExecutionContext context,
         PatientSearchCriteria criteria,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        ClinicalPatientAccessScope? accessScope = null);
 
     Task<DuplicateCandidatesPage> FindCandidatesBySearchNameAsync(
         TenantExecutionContext context,
         string normalizedSearchName,
         int maxCandidates,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        ClinicalPatientAccessScope? accessScope = null);
 
     Task<PatientRecordLookup> UpdateAdministrativeAsync(
         TenantExecutionContext context,
         Guid patientId,
         Guid expectedConcurrencyStamp,
         Action<Patient> applyUpdate,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        ClinicalAuditEvent? auditEvent = null,
+        ClinicalPatientAccessScope? accessScope = null);
 }

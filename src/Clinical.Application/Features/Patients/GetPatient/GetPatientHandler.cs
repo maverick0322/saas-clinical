@@ -1,3 +1,4 @@
+using Clinical.Application.Authorization;
 using Clinical.Application.Common;
 using Clinical.Domain.Patients;
 
@@ -83,5 +84,68 @@ public sealed class GetPatientHandler(IPatientPersistence persistence)
 
         var lookup = await persistence.GetByCodeAsync(context, validatedCode, cancellationToken);
         return lookup is null ? null : PatientAdministrativeView.FromLookup(lookup);
+    }
+
+    public async Task<PatientAdministrativeView> GetByIdAuthorizedAsync(
+        ClinicalAuthorizationContext authorization,
+        Guid patientId,
+        IClinicalAuditWriter auditWriter,
+        TimeProvider timeProvider,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(authorization);
+        ArgumentNullException.ThrowIfNull(auditWriter);
+        ArgumentNullException.ThrowIfNull(timeProvider);
+
+        if (patientId == Guid.Empty)
+        {
+            throw new ClinicalApplicationException(
+                ClinicalErrorCode.ValidationFailed,
+                "PatientId cannot be empty.",
+                "CLINICAL_INVALID_PATIENT_ID");
+        }
+
+        var scope = ClinicalAuthorizationPolicy.ResolveVisiblePatientScope(authorization);
+        var lookup = await persistence.GetByIdAsync(
+            authorization.ToExecutionContext(),
+            patientId,
+            cancellationToken,
+            scope);
+
+        if (lookup is null)
+        {
+            await auditWriter.WriteAsync(
+                authorization.TenantId,
+                new ClinicalAuditEvent(
+                    Guid.CreateVersion7(),
+                    timeProvider.GetUtcNow(),
+                    authorization.AccountId,
+                    authorization.Role.ToString(),
+                    "GET_PATIENT",
+                    "Patient",
+                    patientId,
+                    ClinicalAuditOutcome.Denied,
+                    "CLINICAL_RESOURCE_NOT_FOUND",
+                    authorization.CorrelationId),
+                cancellationToken);
+            throw ClinicalAuthorizationPolicy.ResourceNotAccessible();
+        }
+
+        await auditWriter.WriteAsync(
+            authorization.TenantId,
+            new ClinicalAuditEvent(
+                Guid.CreateVersion7(),
+                timeProvider.GetUtcNow(),
+                authorization.AccountId,
+                authorization.Role.ToString(),
+                "GET_PATIENT",
+                "Patient",
+                patientId,
+                ClinicalAuditOutcome.Succeeded,
+                null,
+                authorization.CorrelationId),
+            cancellationToken);
+
+        return PatientAdministrativeView.FromLookup(lookup);
     }
 }
