@@ -44,8 +44,12 @@ public sealed class ClinicalJwtOptions
                 "Jwt:AuthenticationEnabled is true, so either Jwt:PublicKeyPem or Jwt:PublicKeyPemPath must be configured.");
         }
 
-        var signingKey = HasPublicKeyConfigured
+        var configuredKey = HasPublicKeyConfigured
             ? LoadConfiguredPublicKey()
+            : null;
+
+        var signingKey = AuthenticationEnabled
+            ? configuredKey!
             : CreateUnmatchableEphemeralKey();
 
         return new TokenValidationParameters

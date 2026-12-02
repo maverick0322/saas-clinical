@@ -170,6 +170,48 @@ public sealed class ClinicalFixRegressionIntegrationTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task AuthenticationDisabled_WithValidPublicKeyAndAuthorizedTenant_RejectsWith401WithoutExecutingBusinessOperation()
+    {
+        await _pgFixture.ResetClinicalDataAsync();
+
+        var t1 = _pgFixture.Tenant1Id;
+        var admin1 = Guid.NewGuid();
+        SeedActive(t1, admin1, OrganizationalRole.AdminClinica, canRegister: true, canAssignInitial: true);
+        var validJwt = MintJwt(t1, admin1, "ADMIN_CLINICA");
+
+        // 1. AuthenticationEnabled=false EVEN WITH valid RSA public key + valid JWT + active tenant/account -> 401 and no DB write
+        await using (var disabledFactory = CreateApiFactory(authEnabled: false, publicKeyOverride: _jwtPublicKeyPem))
+        {
+            using var client = disabledFactory.CreateClient();
+            Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/health/live")).StatusCode);
+
+            using var req = AuthedJson(
+                HttpMethod.Post,
+                "/v1/patients",
+                validJwt,
+                new RegisterPatientHttpRequest("NoDebe", "Guardarse", null, new DateOnly(1990, 1, 1)));
+            var resp = await client.SendAsync(req);
+            Assert.Equal(HttpStatusCode.Unauthorized, resp.StatusCode);
+
+            await using var db = _pgFixture.CreateDbContext(_pgFixture.Tenant1ConnectionString);
+            Assert.Equal(0, await db.Patients.CountAsync());
+        }
+
+        // 2. AuthenticationEnabled=true with the exact same key, JWT, tenant and account -> succeeds (201 Created)
+        await using (var enabledFactory = CreateApiFactory(authEnabled: true, publicKeyOverride: _jwtPublicKeyPem))
+        {
+            using var client = enabledFactory.CreateClient();
+            using var req = AuthedJson(
+                HttpMethod.Post,
+                "/v1/patients",
+                validJwt,
+                new RegisterPatientHttpRequest("SiDebe", "Guardarse", null, new DateOnly(1990, 1, 1)));
+            var resp = await client.SendAsync(req);
+            Assert.Equal(HttpStatusCode.Created, resp.StatusCode);
+        }
+    }
+
+    [Fact]
     public async Task JwtAndEffectiveAuth_HandlesDuplicateClaimsMalformedTokenInactiveAccountTimeoutAndCancellation()
     {
         var t1 = _pgFixture.Tenant1Id;
