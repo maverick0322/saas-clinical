@@ -240,7 +240,7 @@ public sealed class TenantPreparationGrpcIntegrationTests(MultiTenantPostgreSqlF
             Assert.Equal(tenantA.ToString("D"), respA.TenantId);
             Assert.Equal(opA.ToString("D"), respA.OperationId);
             Assert.Equal(infraRefA, respA.InfrastructureResourceRef);
-            Assert.Contains("AddPrimaryAssignmentsAndAudit", respA.MigrationVersion, StringComparison.Ordinal);
+            Assert.Contains("AddClinicalCareModel", respA.MigrationVersion, StringComparison.Ordinal);
             Assert.Equal(1u, respA.EncryptionKeyVersion);
             Assert.Equal(fpA, respA.EncryptionKeyFingerprint.ToByteArray());
 
@@ -690,7 +690,7 @@ public sealed class TenantPreparationGrpcIntegrationTests(MultiTenantPostgreSqlF
             {
                 var handler = scope.ServiceProvider.GetRequiredService<EnsureClinicalTenantReadyHandler>();
                 var ready = await handler.HandleAsync(cmd, ct);
-                Assert.Contains("AddPrimaryAssignmentsAndAudit", ready.MigrationVersion, StringComparison.Ordinal);
+                Assert.Contains("AddClinicalCareModel", ready.MigrationVersion, StringComparison.Ordinal);
             }
 
             Guid patientId;
@@ -761,7 +761,11 @@ public sealed class TenantPreparationGrpcIntegrationTests(MultiTenantPostgreSqlF
             {
                 var appliedAfter = (await dbVerify.Database.GetAppliedMigrationsAsync(ct)).ToArray();
                 Assert.Equal(
-                    ["20261129072208_ExtendTenantMetadataForPreparation", "20261201225345_AddPrimaryAssignmentsAndAudit"],
+                    [
+                        "20261129072208_ExtendTenantMetadataForPreparation",
+                        "20261201225345_AddPrimaryAssignmentsAndAudit",
+                        "20261202055052_AddClinicalCareModel"
+                    ],
                     appliedAfter);
 
                 var metaAfter = await dbVerify.TenantMetadata.SingleAsync(ct);

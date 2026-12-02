@@ -31,10 +31,11 @@ public sealed class MigrationAndSchemaIntegrationTests(MultiTenantPostgreSqlFixt
             Assert.False(dbContext.Database.HasPendingModelChanges());
 
             var appliedMigrations = (await dbContext.Database.GetAppliedMigrationsAsync(ct)).ToList();
-            Assert.Equal(3, appliedMigrations.Count);
+            Assert.Equal(4, appliedMigrations.Count);
             Assert.Contains("InitialClinicalSchema", appliedMigrations[0], StringComparison.Ordinal);
             Assert.Contains("ExtendTenantMetadataForPreparation", appliedMigrations[1], StringComparison.Ordinal);
             Assert.Contains("AddPrimaryAssignmentsAndAudit", appliedMigrations[2], StringComparison.Ordinal);
+            Assert.Contains("AddClinicalCareModel", appliedMigrations[3], StringComparison.Ordinal);
 
             // Idempotent re-application
             await dbContext.Database.MigrateAsync(ct);

@@ -57,8 +57,7 @@ public sealed class GetAssignmentHistoryHandler(
             throw ClinicalAuthorizationPolicy.ResourceNotAccessible();
         }
 
-        var activePrimaryId = lookup.Header.ActivePrimaryAssignment?.SpecialistAccountId;
-        if (!ClinicalAuthorizationPolicy.CanReadAssignmentHistory(context, activePrimaryId))
+        if (!ClinicalAuthorizationPolicy.CanReadAssignmentHistory(context, lookup.Header.ActiveClinicalSpecialistIds))
         {
             await auditWriter.WriteAsync(
                 context.TenantId,

@@ -9,7 +9,31 @@ public sealed record ClinicalRecordHeaderLookup(
     string PatientFullName,
     DateTimeOffset CreatedAtUtc,
     Guid CreatedBy,
-    PrimarySpecialistAssignment? ActivePrimaryAssignment);
+    PrimarySpecialistAssignment? ActivePrimaryAssignment,
+    IReadOnlySet<Guid>? ActiveTreatingSpecialistIds = null)
+{
+    public IReadOnlySet<Guid> ActiveClinicalSpecialistIds
+    {
+        get
+        {
+            var set = new HashSet<Guid>();
+            if (ActivePrimaryAssignment is not null)
+            {
+                set.Add(ActivePrimaryAssignment.SpecialistAccountId);
+            }
+
+            if (ActiveTreatingSpecialistIds is not null)
+            {
+                foreach (var id in ActiveTreatingSpecialistIds)
+                {
+                    set.Add(id);
+                }
+            }
+
+            return set;
+        }
+    }
+}
 
 public sealed record AssignmentHistoryLookup(
     ClinicalRecordHeaderLookup? Header,

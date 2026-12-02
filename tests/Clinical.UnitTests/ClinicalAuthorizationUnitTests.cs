@@ -46,13 +46,13 @@ public sealed class ClinicalAuthorizationUnitTests
         Assert.Equal([specialistId], ClinicalAuthorizationPolicy.ResolveVisiblePatientScope(specialist).AllowedSpecialistIds.ToArray());
         Assert.Equal([specialistId], ClinicalAuthorizationPolicy.ResolveVisiblePatientScope(aux).AllowedSpecialistIds.ToArray());
 
-        Assert.True(ClinicalAuthorizationPolicy.HasResourceAccess(admin, null));
+        Assert.True(ClinicalAuthorizationPolicy.HasResourceAccess(admin, (Guid?)null));
         Assert.True(ClinicalAuthorizationPolicy.HasResourceAccess(specialist, specialistId));
-        Assert.False(ClinicalAuthorizationPolicy.HasResourceAccess(specialist, null));
+        Assert.False(ClinicalAuthorizationPolicy.HasResourceAccess(specialist, (Guid?)null));
         Assert.False(ClinicalAuthorizationPolicy.HasResourceAccess(specialist, otherSpecialistId));
 
         Assert.True(ClinicalAuthorizationPolicy.HasResourceAccess(aux, specialistId));
-        Assert.False(ClinicalAuthorizationPolicy.HasResourceAccess(aux, null));
+        Assert.False(ClinicalAuthorizationPolicy.HasResourceAccess(aux, (Guid?)null));
         Assert.False(ClinicalAuthorizationPolicy.HasResourceAccess(aux, otherSpecialistId));
     }
 
@@ -122,18 +122,18 @@ public sealed class ClinicalAuthorizationUnitTests
             ClinicalOrgRole.Auxiliar,
             linkedSpecialists: new HashSet<Guid> { specialistId });
 
-        Assert.True(ClinicalAuthorizationPolicy.CanReadAssignmentHistory(admin, null));
+        Assert.True(ClinicalAuthorizationPolicy.CanReadAssignmentHistory(admin, (Guid?)null));
         Assert.True(ClinicalAuthorizationPolicy.CanReadAssignmentHistory(specialist, specialistId));
         Assert.False(ClinicalAuthorizationPolicy.CanReadAssignmentHistory(specialist, Guid.NewGuid()));
         Assert.False(ClinicalAuthorizationPolicy.CanReadAssignmentHistory(aux, specialistId));
 
-        ClinicalAuthorizationPolicy.EnsureCanUpdatePatientAdministrative(admin, null);
-        ClinicalAuthorizationPolicy.EnsureCanUpdatePatientAdministrative(aux, specialistId);
+        ClinicalAuthorizationPolicy.EnsureCanUpdatePatientAdministrative(admin, new HashSet<Guid>());
+        ClinicalAuthorizationPolicy.EnsureCanUpdatePatientAdministrative(aux, new HashSet<Guid> { specialistId });
 
         Assert.Throws<ClinicalApplicationException>(() =>
-            ClinicalAuthorizationPolicy.EnsureCanUpdatePatientAdministrative(specialist, specialistId));
+            ClinicalAuthorizationPolicy.EnsureCanUpdatePatientAdministrative(specialist, new HashSet<Guid> { specialistId }));
         Assert.Throws<ClinicalApplicationException>(() =>
-            ClinicalAuthorizationPolicy.EnsureCanUpdatePatientAdministrative(aux, Guid.NewGuid()));
+            ClinicalAuthorizationPolicy.EnsureCanUpdatePatientAdministrative(aux, new HashSet<Guid> { Guid.NewGuid() }));
     }
 
     [Fact]

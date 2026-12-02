@@ -11,6 +11,7 @@ public sealed class ClinicalHistory
     private ClinicalHistory(
         Guid clinicalRecordId,
         BloodType? bloodType,
+        ClinicalInformationSource? bloodTypeSource,
         DateTimeOffset? bloodTypeRecordedAt,
         Guid? bloodTypeRecordedBy,
         bool? noKnownAllergies,
@@ -24,6 +25,7 @@ public sealed class ClinicalHistory
     {
         ClinicalRecordId = clinicalRecordId;
         BloodType = bloodType;
+        BloodTypeSource = bloodTypeSource;
         BloodTypeRecordedAt = bloodTypeRecordedAt;
         BloodTypeRecordedBy = bloodTypeRecordedBy;
         NoKnownAllergies = noKnownAllergies;
@@ -38,6 +40,7 @@ public sealed class ClinicalHistory
 
     public Guid ClinicalRecordId { get; }
     public BloodType? BloodType { get; private set; }
+    public ClinicalInformationSource? BloodTypeSource { get; private set; }
     public DateTimeOffset? BloodTypeRecordedAt { get; private set; }
     public Guid? BloodTypeRecordedBy { get; private set; }
     public bool? NoKnownAllergies { get; private set; }
@@ -62,6 +65,7 @@ public sealed class ClinicalHistory
         return new ClinicalHistory(
             clinicalRecordId,
             bloodType: null,
+            bloodTypeSource: null,
             bloodTypeRecordedAt: null,
             bloodTypeRecordedBy: null,
             noKnownAllergies: null,
@@ -86,13 +90,18 @@ public sealed class ClinicalHistory
         Guid createdBy,
         DateTimeOffset? updatedAt,
         Guid? updatedBy,
-        Guid concurrencyStamp)
+        Guid concurrencyStamp,
+        ClinicalInformationSource? bloodTypeSource = null)
     {
         DomainTextValidation.RequireNonEmptyGuid(clinicalRecordId, "INVALID_CLINICAL_RECORD_ID", "ClinicalRecordId");
         DomainTextValidation.RequireNonEmptyGuid(createdBy, "INVALID_ACTOR_ID", "CreatedBy");
         DomainTextValidation.RequireNonEmptyGuid(concurrencyStamp, "INVALID_CONCURRENCY_STAMP", "ConcurrencyStamp");
 
         ValidateBloodTypeTraceability(bloodType, bloodTypeRecordedAt, bloodTypeRecordedBy);
+        if (bloodTypeSource.HasValue && !Enum.IsDefined(bloodTypeSource.Value))
+        {
+            throw new ClinicalDomainException("INVALID_INFORMATION_SOURCE", "BloodTypeSource value is not supported.");
+        }
         ValidateAllergyDeclarationTraceability(noKnownAllergies, noKnownAllergiesRecordedAt, noKnownAllergiesRecordedBy);
 
         var nCreatedAt = ClinicalClock.NormalizeUtc(createdAt);
@@ -102,6 +111,7 @@ public sealed class ClinicalHistory
         return new ClinicalHistory(
             clinicalRecordId,
             bloodType,
+            bloodTypeSource,
             bloodTypeRecordedAt.HasValue ? ClinicalClock.NormalizeUtc(bloodTypeRecordedAt.Value) : null,
             bloodTypeRecordedBy,
             noKnownAllergies,
@@ -191,16 +201,23 @@ public sealed class ClinicalHistory
         BloodType? bloodType,
         DateTimeOffset utcNow,
         Guid recordedBy,
-        Guid newConcurrencyStamp)
+        Guid newConcurrencyStamp,
+        ClinicalInformationSource? source = null)
     {
         if (bloodType.HasValue && !Enum.IsDefined(bloodType.Value))
         {
             throw new ClinicalDomainException("INVALID_BLOOD_TYPE", "Blood type value is not supported.");
         }
 
+        if (source.HasValue && !Enum.IsDefined(source.Value))
+        {
+            throw new ClinicalDomainException("INVALID_INFORMATION_SOURCE", "Clinical information source is not supported.");
+        }
+
         var normalizedNow = NormalizeAndValidateMutationTimestamp(utcNow, recordedBy, newConcurrencyStamp);
 
         BloodType = bloodType;
+        BloodTypeSource = source;
         BloodTypeRecordedAt = normalizedNow;
         BloodTypeRecordedBy = recordedBy;
         UpdatedAt = normalizedNow;

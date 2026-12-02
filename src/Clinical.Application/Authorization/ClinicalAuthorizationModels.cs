@@ -61,7 +61,7 @@ public sealed record ClinicalPatientAccessScope(
 
     public static ClinicalPatientAccessScope AllTenantPatients { get; } = new(true, EmptyIds);
 
-    public static ClinicalPatientAccessScope ByActivePrimarySpecialists(IReadOnlySet<Guid> specialistIds) =>
+    public static ClinicalPatientAccessScope ByActiveClinicalSpecialists(IReadOnlySet<Guid> specialistIds) =>
         new(false, specialistIds);
 }
 

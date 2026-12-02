@@ -17,6 +17,9 @@ internal sealed class ClinicalHistoryConfiguration : IEntityTypeConfiguration<Cl
                 "ck_clinical_histories_blood_type_cipher_min_len",
                 "blood_type_cipher IS NULL OR octet_length(blood_type_cipher) >= 33");
             table.HasCheckConstraint(
+                "ck_clinical_histories_blood_type_source_cipher_min_len",
+                "blood_type_source_cipher IS NULL OR octet_length(blood_type_source_cipher) >= 33");
+            table.HasCheckConstraint(
                 "ck_clinical_histories_blood_type_trace_pair",
                 "(blood_type_recorded_at_utc IS NULL) = (blood_type_recorded_by IS NULL)");
             table.HasCheckConstraint(
@@ -57,6 +60,7 @@ internal sealed class ClinicalHistoryConfiguration : IEntityTypeConfiguration<Cl
             .IsRequired();
 
         builder.Property(x => x.BloodTypeCipher).HasColumnName("blood_type_cipher").HasColumnType("bytea");
+        builder.Property(x => x.BloodTypeSourceCipher).HasColumnName("blood_type_source_cipher").HasColumnType("bytea");
         builder.Property(x => x.BloodTypeRecordedAtUtc).HasColumnName("blood_type_recorded_at_utc").HasColumnType("timestamptz");
         builder.Property(x => x.BloodTypeRecordedBy).HasColumnName("blood_type_recorded_by").HasColumnType("uuid");
         builder.Property(x => x.NoKnownAllergiesCipher).HasColumnName("no_known_allergies_cipher").HasColumnType("bytea");

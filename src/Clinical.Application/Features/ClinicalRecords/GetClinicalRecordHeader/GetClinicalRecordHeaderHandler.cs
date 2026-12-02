@@ -56,9 +56,8 @@ public sealed class GetClinicalRecordHeaderHandler(
         }
 
         var header = await persistence.GetRecordHeaderAsync(context.TenantId, clinicalRecordId, cancellationToken);
-        var activePrimaryId = header?.ActivePrimaryAssignment?.SpecialistAccountId;
 
-        if (header is null || !ClinicalAuthorizationPolicy.HasResourceAccess(context, activePrimaryId))
+        if (header is null || !ClinicalAuthorizationPolicy.HasResourceAccess(context, header.ActiveClinicalSpecialistIds))
         {
             await auditWriter.WriteAsync(
                 context.TenantId,

@@ -17,6 +17,14 @@ internal sealed class ClinicalDbContext(DbContextOptions<ClinicalDbContext> opti
     public DbSet<AllergyRow> Allergies => Set<AllergyRow>();
     public DbSet<MedicalHistoryEntryRow> MedicalHistoryEntries => Set<MedicalHistoryEntryRow>();
     public DbSet<PrimarySpecialistAssignmentRow> PrimarySpecialistAssignments => Set<PrimarySpecialistAssignmentRow>();
+    public DbSet<TreatingSpecialistAssignmentRow> TreatingSpecialistAssignments => Set<TreatingSpecialistAssignmentRow>();
+    public DbSet<ClinicalHistoryBloodTypeChangeRow> ClinicalHistoryBloodTypeChanges => Set<ClinicalHistoryBloodTypeChangeRow>();
+    public DbSet<PatientPreparationRow> PatientPreparations => Set<PatientPreparationRow>();
+    public DbSet<PatientPreparationAddendumRow> PatientPreparationAddenda => Set<PatientPreparationAddendumRow>();
+    public DbSet<ClinicalEncounterRow> ClinicalEncounters => Set<ClinicalEncounterRow>();
+    public DbSet<ClinicalNoteRow> ClinicalNotes => Set<ClinicalNoteRow>();
+    public DbSet<ClinicalNoteAddendumRow> ClinicalNoteAddenda => Set<ClinicalNoteAddendumRow>();
+    public DbSet<ClinicalIndicationRow> ClinicalIndications => Set<ClinicalIndicationRow>();
     public DbSet<ClinicalAuditEventRow> ClinicalAuditEvents => Set<ClinicalAuditEventRow>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -36,6 +44,14 @@ internal sealed class ClinicalDbContext(DbContextOptions<ClinicalDbContext> opti
         modelBuilder.ApplyConfiguration(new AllergyConfiguration());
         modelBuilder.ApplyConfiguration(new MedicalHistoryEntryConfiguration());
         modelBuilder.ApplyConfiguration(new PrimarySpecialistAssignmentConfiguration());
+        modelBuilder.ApplyConfiguration(new TreatingSpecialistAssignmentConfiguration());
+        modelBuilder.ApplyConfiguration(new ClinicalHistoryBloodTypeChangeConfiguration());
+        modelBuilder.ApplyConfiguration(new PatientPreparationConfiguration());
+        modelBuilder.ApplyConfiguration(new PatientPreparationAddendumConfiguration());
+        modelBuilder.ApplyConfiguration(new ClinicalEncounterConfiguration());
+        modelBuilder.ApplyConfiguration(new ClinicalNoteConfiguration());
+        modelBuilder.ApplyConfiguration(new ClinicalNoteAddendumConfiguration());
+        modelBuilder.ApplyConfiguration(new ClinicalIndicationConfiguration());
         modelBuilder.ApplyConfiguration(new ClinicalAuditEventConfiguration());
     }
 }

@@ -107,10 +107,15 @@ internal sealed class EfPatientPersistence(
                 if (accessScope is { AllowAllTenantPatients: false })
                 {
                     var allowedIds = accessScope.AllowedSpecialistIds.ToArray();
-                    query = query.Where(x => session.DbContext.PrimarySpecialistAssignments.Any(
-                        a => a.ClinicalRecordId == x.ClinicalRecordId
-                            && a.EndedAtUtc == null
-                            && allowedIds.Contains(a.SpecialistAccountId)));
+                    query = query.Where(x =>
+                        session.DbContext.PrimarySpecialistAssignments.Any(
+                            a => a.ClinicalRecordId == x.ClinicalRecordId
+                                && a.EndedAtUtc == null
+                                && allowedIds.Contains(a.SpecialistAccountId))
+                        || session.DbContext.TreatingSpecialistAssignments.Any(
+                            t => t.ClinicalRecordId == x.ClinicalRecordId
+                                && t.EndedAtUtc == null
+                                && allowedIds.Contains(t.SpecialistAccountId)));
                 }
 
                 var joined = await query.SingleOrDefaultAsync(ct);
@@ -203,10 +208,15 @@ internal sealed class EfPatientPersistence(
                 if (accessScope is { AllowAllTenantPatients: false })
                 {
                     var allowedIds = accessScope.AllowedSpecialistIds.ToArray();
-                    query = query.Where(x => session.DbContext.PrimarySpecialistAssignments.Any(
-                        a => a.ClinicalRecordId == x.ClinicalRecordId
-                            && a.EndedAtUtc == null
-                            && allowedIds.Contains(a.SpecialistAccountId)));
+                    query = query.Where(x =>
+                        session.DbContext.PrimarySpecialistAssignments.Any(
+                            a => a.ClinicalRecordId == x.ClinicalRecordId
+                                && a.EndedAtUtc == null
+                                && allowedIds.Contains(a.SpecialistAccountId))
+                        || session.DbContext.TreatingSpecialistAssignments.Any(
+                            t => t.ClinicalRecordId == x.ClinicalRecordId
+                                && t.EndedAtUtc == null
+                                && allowedIds.Contains(t.SpecialistAccountId)));
                 }
 
                 if (!string.IsNullOrWhiteSpace(criteria.ExactPatientCode))
@@ -295,10 +305,15 @@ internal sealed class EfPatientPersistence(
                 if (accessScope is { AllowAllTenantPatients: false })
                 {
                     var allowedIds = accessScope.AllowedSpecialistIds.ToArray();
-                    query = query.Where(x => session.DbContext.PrimarySpecialistAssignments.Any(
-                        a => a.ClinicalRecordId == x.ClinicalRecordId
-                            && a.EndedAtUtc == null
-                            && allowedIds.Contains(a.SpecialistAccountId)));
+                    query = query.Where(x =>
+                        session.DbContext.PrimarySpecialistAssignments.Any(
+                            a => a.ClinicalRecordId == x.ClinicalRecordId
+                                && a.EndedAtUtc == null
+                                && allowedIds.Contains(a.SpecialistAccountId))
+                        || session.DbContext.TreatingSpecialistAssignments.Any(
+                            t => t.ClinicalRecordId == x.ClinicalRecordId
+                                && t.EndedAtUtc == null
+                                && allowedIds.Contains(t.SpecialistAccountId)));
                 }
 
                 var rows = await query
@@ -385,21 +400,11 @@ internal sealed class EfPatientPersistence(
 
                         if (accessScope is { AllowAllTenantPatients: false })
                         {
-                            var allowedIds = accessScope.AllowedSpecialistIds.ToArray();
-                            var isAccessible = await session.DbContext.PrimarySpecialistAssignments
-                                .AnyAsync(
-                                    a => a.ClinicalRecordId == clinicalRecordId
-                                        && a.EndedAtUtc == null
-                                        && allowedIds.Contains(a.SpecialistAccountId),
-                                    txCt);
-
-                            if (!isAccessible)
-                            {
-                                throw new ClinicalApplicationException(
-                                    ClinicalErrorCode.NotFound,
-                                    "The requested clinical resource was not found.",
-                                    "CLINICAL_RESOURCE_NOT_FOUND");
-                            }
+                            await ClinicalAccessScopeQueries.EnsureClinicalRecordAccessAsync(
+                                session.DbContext,
+                                clinicalRecordId,
+                                accessScope,
+                                txCt);
                         }
 
                         var row = await session.DbContext.Patients

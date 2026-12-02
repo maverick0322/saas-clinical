@@ -34,9 +34,9 @@ public static class ClinicalAuthorizationPolicy
         return context.Role switch
         {
             ClinicalOrgRole.AdminClinica => ClinicalPatientAccessScope.AllTenantPatients,
-            ClinicalOrgRole.Especialista => ClinicalPatientAccessScope.ByActivePrimarySpecialists(
+            ClinicalOrgRole.Especialista => ClinicalPatientAccessScope.ByActiveClinicalSpecialists(
                 new HashSet<Guid> { context.AccountId }),
-            ClinicalOrgRole.Auxiliar => ClinicalPatientAccessScope.ByActivePrimarySpecialists(
+            ClinicalOrgRole.Auxiliar => ClinicalPatientAccessScope.ByActiveClinicalSpecialists(
                 context.LinkedSpecialistIds),
             _ => throw Denied("CLINICAL_ROLE_FORBIDDEN", "Unsupported organizational role.")
         };
@@ -44,26 +44,35 @@ public static class ClinicalAuthorizationPolicy
 
     public static bool HasResourceAccess(
         ClinicalAuthorizationContext context,
-        Guid? activePrimarySpecialistId)
+        IReadOnlySet<Guid> activeClinicalSpecialistIds)
     {
         ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(activeClinicalSpecialistIds);
 
         return context.Role switch
         {
             ClinicalOrgRole.AdminClinica => true,
-            ClinicalOrgRole.Especialista => activePrimarySpecialistId.HasValue
-                && activePrimarySpecialistId.Value == context.AccountId,
-            ClinicalOrgRole.Auxiliar => activePrimarySpecialistId.HasValue
-                && context.LinkedSpecialistIds.Contains(activePrimarySpecialistId.Value),
+            ClinicalOrgRole.Especialista => activeClinicalSpecialistIds.Contains(context.AccountId),
+            ClinicalOrgRole.Auxiliar => activeClinicalSpecialistIds.Any(context.LinkedSpecialistIds.Contains),
             _ => false
         };
     }
 
+    public static bool HasResourceAccess(
+        ClinicalAuthorizationContext context,
+        Guid? activePrimarySpecialistId) =>
+        HasResourceAccess(
+            context,
+            activePrimarySpecialistId.HasValue
+                ? new HashSet<Guid> { activePrimarySpecialistId.Value }
+                : new HashSet<Guid>());
+
     public static void EnsureCanUpdatePatientAdministrative(
         ClinicalAuthorizationContext context,
-        Guid? activePrimarySpecialistId)
+        IReadOnlySet<Guid> activeClinicalSpecialistIds)
     {
         ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(activeClinicalSpecialistIds);
 
         if (context.Role == ClinicalOrgRole.AdminClinica)
         {
@@ -74,12 +83,11 @@ public static class ClinicalAuthorizationPolicy
         {
             throw Denied(
                 "CLINICAL_UPDATE_PATIENT_FORBIDDEN",
-                "Specialists cannot update administrative patient records in CLINICAL-04.");
+                "Specialists cannot update administrative patient records.");
         }
 
         if (context.Role == ClinicalOrgRole.Auxiliar
-            && activePrimarySpecialistId.HasValue
-            && context.LinkedSpecialistIds.Contains(activePrimarySpecialistId.Value))
+            && activeClinicalSpecialistIds.Any(id => context.LinkedSpecialistIds.Contains(id)))
         {
             return;
         }
@@ -139,17 +147,53 @@ public static class ClinicalAuthorizationPolicy
 
     public static bool CanReadAssignmentHistory(
         ClinicalAuthorizationContext context,
-        Guid? activePrimarySpecialistId)
+        IReadOnlySet<Guid> activeClinicalSpecialistIds)
     {
         ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(activeClinicalSpecialistIds);
 
         return context.Role switch
         {
             ClinicalOrgRole.AdminClinica => true,
-            ClinicalOrgRole.Especialista => activePrimarySpecialistId.HasValue
-                && activePrimarySpecialistId.Value == context.AccountId,
+            ClinicalOrgRole.Especialista => activeClinicalSpecialistIds.Contains(context.AccountId),
             _ => false
         };
+    }
+
+    public static bool CanReadAssignmentHistory(
+        ClinicalAuthorizationContext context,
+        Guid? activePrimarySpecialistId) =>
+        CanReadAssignmentHistory(
+            context,
+            activePrimarySpecialistId.HasValue
+                ? new HashSet<Guid> { activePrimarySpecialistId.Value }
+                : new HashSet<Guid>());
+
+    public static void EnsureIsClinicAdmin(ClinicalAuthorizationContext context, string stableCode, string message)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        if (context.Role != ClinicalOrgRole.AdminClinica)
+        {
+            throw Denied(stableCode, message);
+        }
+    }
+
+    public static void EnsureIsSpecialist(ClinicalAuthorizationContext context, string stableCode, string message)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        if (context.Role != ClinicalOrgRole.Especialista)
+        {
+            throw Denied(stableCode, message);
+        }
+    }
+
+    public static void EnsureCanAccessClinicalContent(ClinicalAuthorizationContext context, string stableCode, string message)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        if (context.Role is not (ClinicalOrgRole.Especialista or ClinicalOrgRole.Auxiliar))
+        {
+            throw Denied(stableCode, message);
+        }
     }
 
     public static ClinicalApplicationException ResourceNotAccessible() =>
