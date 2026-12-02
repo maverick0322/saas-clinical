@@ -33,7 +33,15 @@ internal sealed class PostgreSqlClinicalTenantPreparer(
         "allergies",
         "medical_history_entries",
         "primary_specialist_assignments",
-        "clinical_audit_events"
+        "clinical_audit_events",
+        "treating_specialist_assignments",
+        "clinical_history_blood_type_changes",
+        "patient_preparations",
+        "patient_preparation_addenda",
+        "clinical_encounters",
+        "clinical_notes",
+        "clinical_note_addenda",
+        "clinical_indications"
     };
 
     public async Task<EnsureClinicalTenantReadyResult> EnsureReadyAsync(

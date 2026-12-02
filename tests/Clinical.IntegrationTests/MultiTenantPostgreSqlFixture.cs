@@ -388,6 +388,14 @@ public sealed class MultiTenantPostgreSqlFixture : IAsyncLifetime
     {
         const string sql = """
             TRUNCATE TABLE
+                clinical.clinical_indications,
+                clinical.clinical_note_addenda,
+                clinical.clinical_notes,
+                clinical.clinical_encounters,
+                clinical.patient_preparation_addenda,
+                clinical.patient_preparations,
+                clinical.clinical_history_blood_type_changes,
+                clinical.treating_specialist_assignments,
                 clinical.clinical_audit_events,
                 clinical.primary_specialist_assignments,
                 clinical.allergies,

@@ -8,10 +8,10 @@ Microservicio **Clinical** del proyecto académico **SaaS Vital (Plataforma SaaS
 
 Clinical es propietario de los pacientes de cada clínica, expedientes, asignaciones profesionales y su historial, atenciones, notas, historia clínica común, preparaciones preliminares, mediciones e indicaciones vinculadas a la atención conforme al alcance que se autorice incrementalmente.
 
-- **Estado actual (`CLINICAL-04`):**
-  - Dominio clínico inicial (`CLINICAL-02`), preparación segura e idempotente (`CLINICAL-03`), y **gestión de pacientes, expedientes, asignación profesional principal y autorización efectiva multitenant (`CLINICAL-04`)**.
-  - Autenticación JWT **RS256** (`IDENTITY-SEC-01`), clientes gRPC internos sobre **TLS (`https://`)** hacia `Platform` (`TenantAccessService`) e `Identity` (`IdentityDirectoryService`), resolución efectiva por petición y matriz de autorización con aislamiento estricto por tenant y alcance.
-  - 9 endpoints HTTP versionados bajo `/v1/patients` y `/v1/clinical-records`, contrato OpenAPI (`/openapi/v1.json`, opt-in), `ProblemDetails` centralizado, asignación principal con índice único parcial en PostgreSQL 17 (`AddPrimaryAssignmentsAndAudit`) y auditoría funcional atómica (`clinical_audit_events`) sin PII.
+- **Estado actual (`CLINICAL-05/06`):**
+  - Dominio clínico inicial (`CLINICAL-02`), preparación segura e idempotente (`CLINICAL-03`), gestión de pacientes, expedientes y asignación principal (`CLINICAL-04`), y **atención clínica integral (`CLINICAL-05/06`)**: tratantes adicionales, historia clínica común con origen y correcciones trazables, preparación del paciente con mediciones, atenciones clínicas, notas SOAP con borradores privados y adendas, e indicaciones profesionales.
+  - Autenticación JWT **RS256** (`IDENTITY-SEC-01`), clientes gRPC internos sobre **TLS (`https://`)** hacia `Platform` (`TenantAccessService`) e `Identity` (`IdentityDirectoryService`), resolución efectiva por petición y matriz de autorización con aislamiento estricto por tenant y alcance (tratante principal o tratante adicional activo).
+  - Endpoints HTTP versionados bajo `/v1/patients`, `/v1/clinical-records`, `/v1/preparations`, `/v1/encounters` y `/v1/clinical-notes` (38 rutas protegidas: 9 de `CLINICAL-04` y 29 de `CLINICAL-05/06`), contrato OpenAPI (`/openapi/v1.json`, opt-in), `ProblemDetails` centralizado, cifrado por campo `AES-256-GCM` con AAD por tenant/entidad/campo/registro, migración `20261202055052_AddClinicalCareModel` en PostgreSQL 17 y auditoría funcional atómica (`clinical_audit_events`) sin PII.
   - Los probes técnicos `/health/live` y `/health/ready` (`scope: "process-only"`) permanecen anónimos y aislados en el puerto HTTP `8080`.
 
 ## Arquitectura interna
@@ -79,5 +79,6 @@ En `CLINICAL-03` quedan excluidos intencionalmente: endpoints públicos de negoc
 - Especificación técnica `CLINICAL-02`: [`docs/architecture/CLINICAL-02_ESPECIFICACION_TECNICA_v1.0.md`](docs/architecture/CLINICAL-02_ESPECIFICACION_TECNICA_v1.0.md)
 - Arquitectura `CLINICAL-03`: [`docs/architecture/CLINICAL-03-TENANT-PREPARATION.md`](docs/architecture/CLINICAL-03-TENANT-PREPARATION.md)
 - Arquitectura `CLINICAL-04`: [`docs/architecture/CLINICAL-04-PATIENTS-RECORDS-AUTHORIZATION.md`](docs/architecture/CLINICAL-04-PATIENTS-RECORDS-AUTHORIZATION.md)
+- Arquitectura `CLINICAL-05/06`: [`docs/architecture/CLINICAL-05-06-CLINICAL-CARE.md`](docs/architecture/CLINICAL-05-06-CLINICAL-CARE.md)
 - Contrato gRPC Platform–Clinical v1: [`docs/contracts/proto/platform_clinical/v1/platform_clinical.proto`](docs/contracts/proto/platform_clinical/v1/platform_clinical.proto)
 - Convenciones Git y CI/CD: [`docs/engineering/GIT-CI-CD.md`](docs/engineering/GIT-CI-CD.md)

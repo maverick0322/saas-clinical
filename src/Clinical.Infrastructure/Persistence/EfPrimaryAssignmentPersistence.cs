@@ -1,3 +1,4 @@
+using System.Data;
 using Clinical.Application.Common;
 using Clinical.Domain.ClinicalRecords;
 using Clinical.Domain.Common;
@@ -26,7 +27,11 @@ internal sealed class EfPrimaryAssignmentPersistence(
             async ct =>
             {
                 await using var session = await sessionFactory.OpenVerifiedSessionAsync(tenantId, ct);
-                return await LoadHeaderCoreAsync(session.DbContext, clinicalRecordId, ct);
+                await using var tx = await session.DbContext.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+                await session.DbContext.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY;", ct);
+                var header = await LoadHeaderCoreAsync(session.DbContext, clinicalRecordId, ct);
+                await tx.CommitAsync(ct);
+                return header;
             },
             cancellationToken);
     }
@@ -215,9 +220,13 @@ internal sealed class EfPrimaryAssignmentPersistence(
             async ct =>
             {
                 await using var session = await sessionFactory.OpenVerifiedSessionAsync(tenantId, ct);
+                await using var tx = await session.DbContext.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+                await session.DbContext.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY;", ct);
+
                 var header = await LoadHeaderCoreAsync(session.DbContext, clinicalRecordId, ct);
                 if (header is null)
                 {
+                    await tx.CommitAsync(ct);
                     return new AssignmentHistoryLookup(null, []);
                 }
 
@@ -228,6 +237,7 @@ internal sealed class EfPrimaryAssignmentPersistence(
                     .ThenByDescending(a => a.Id)
                     .ToListAsync(ct);
 
+                await tx.CommitAsync(ct);
                 return new AssignmentHistoryLookup(header, rows.Select(ToDomain).ToArray());
             },
             cancellationToken);
@@ -266,6 +276,12 @@ internal sealed class EfPrimaryAssignmentPersistence(
                 a => a.ClinicalRecordId == clinicalRecordId && a.EndedAtUtc == null,
                 ct);
 
+        var activeTreatingIds = await dbContext.TreatingSpecialistAssignments
+            .AsNoTracking()
+            .Where(a => a.ClinicalRecordId == clinicalRecordId && a.EndedAtUtc == null)
+            .Select(a => a.SpecialistAccountId)
+            .ToListAsync(ct);
+
         var fullName = NameNormalizer.BuildFullName(
             recordRow.GivenNames,
             recordRow.FirstSurname,
@@ -278,7 +294,8 @@ internal sealed class EfPrimaryAssignmentPersistence(
             fullName,
             recordRow.CreatedAtUtc,
             recordRow.CreatedBy,
-            activeRow is null ? null : ToDomain(activeRow));
+            activeRow is null ? null : ToDomain(activeRow),
+            new HashSet<Guid>(activeTreatingIds));
     }
 
     private static async Task LockClinicalRecordAsync(

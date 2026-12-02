@@ -26,6 +26,15 @@ internal static class ClinicalHttpErrorMapper
     {
         return exception switch
         {
+            ClinicalDomainException domainEx when domainEx.Code is
+                "PREPARATION_ALREADY_REVIEWED" or
+                "ENCOUNTER_ALREADY_FINALIZED" or
+                "CLINICAL_NOTE_ALREADY_CLOSED" => (
+                StatusCodes.Status409Conflict,
+                domainEx.Code,
+                "Conflict",
+                domainEx.Message),
+
             ClinicalDomainException domainEx => (
                 StatusCodes.Status400BadRequest,
                 domainEx.Code,

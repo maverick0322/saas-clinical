@@ -97,6 +97,12 @@ app.MapHealthChecks("/health/ready", new HealthCheckOptions
 
 app.MapPatientEndpoints();
 app.MapClinicalRecordEndpoints();
+app.MapTreatingSpecialistEndpoints();
+app.MapClinicalHistoryEndpoints();
+app.MapPreparationEndpoints();
+app.MapEncounterEndpoints();
+app.MapClinicalNoteEndpoints();
+app.MapIndicationEndpoints();
 
 if (internalGrpcOptions.Enabled && grpcMaterial is not null)
 {

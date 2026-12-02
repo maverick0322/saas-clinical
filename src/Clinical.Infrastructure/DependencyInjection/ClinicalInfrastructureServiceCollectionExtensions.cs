@@ -1,20 +1,26 @@
 using Clinical.Application.Authorization;
 using Clinical.Application.Common;
+using Clinical.Application.Features.ClinicalHistory;
 using Clinical.Application.Features.ClinicalHistory.AddAllergy;
 using Clinical.Application.Features.ClinicalHistory.AddMedicalHistoryEntry;
 using Clinical.Application.Features.ClinicalHistory.DeclareNoKnownAllergies;
 using Clinical.Application.Features.ClinicalHistory.GetClinicalHistory;
 using Clinical.Application.Features.ClinicalHistory.RecordBloodType;
 using Clinical.Application.Features.ClinicalRecords.GetClinicalRecordHeader;
+using Clinical.Application.Features.Encounters;
+using Clinical.Application.Features.Indications;
+using Clinical.Application.Features.Notes;
 using Clinical.Application.Features.Patients.CheckDuplicatePatients;
 using Clinical.Application.Features.Patients.GetPatient;
 using Clinical.Application.Features.Patients.RegisterPatient;
 using Clinical.Application.Features.Patients.SearchPatients;
 using Clinical.Application.Features.Patients.UpdatePatientAdministrative;
+using Clinical.Application.Features.Preparations;
 using Clinical.Application.Features.PrimaryAssignments.AssignInitialPrimarySpecialist;
 using Clinical.Application.Features.PrimaryAssignments.GetAssignmentHistory;
 using Clinical.Application.Features.PrimaryAssignments.ReassignPrimarySpecialist;
 using Clinical.Application.Features.Tenants.EnsureClinicalTenantReady;
+using Clinical.Application.Features.TreatingAssignments;
 using Clinical.Infrastructure.Integrations;
 using Clinical.Infrastructure.Multitenancy;
 using Clinical.Infrastructure.Persistence;
@@ -60,7 +66,12 @@ public static class ClinicalInfrastructureServiceCollectionExtensions
         services.AddScoped<IClinicalAuditWriter, EfClinicalAuditWriter>();
         services.AddScoped<IPatientPersistence, EfPatientPersistence>();
         services.AddScoped<IPrimaryAssignmentPersistence, EfPrimaryAssignmentPersistence>();
+        services.AddScoped<ITreatingAssignmentPersistence, EfTreatingAssignmentPersistence>();
         services.AddScoped<IClinicalHistoryPersistence, EfClinicalHistoryPersistence>();
+        services.AddScoped<IPatientPreparationPersistence, EfPatientPreparationPersistence>();
+        services.AddScoped<IClinicalEncounterPersistence, EfClinicalEncounterPersistence>();
+        services.AddScoped<IClinicalNotePersistence, EfClinicalNotePersistence>();
+        services.AddScoped<IClinicalIndicationPersistence, EfClinicalIndicationPersistence>();
 
         services.AddScoped<RegisterPatientHandler>();
         services.AddScoped<CheckDuplicatePatientsHandler>();
@@ -72,6 +83,15 @@ public static class ClinicalInfrastructureServiceCollectionExtensions
         services.AddScoped<AssignInitialPrimarySpecialistHandler>();
         services.AddScoped<ReassignPrimarySpecialistHandler>();
         services.AddScoped<GetAssignmentHistoryHandler>();
+        services.AddScoped<ListTreatingSpecialistsHandler>();
+        services.AddScoped<AssignTreatingSpecialistHandler>();
+        services.AddScoped<EndTreatingSpecialistHandler>();
+
+        services.AddScoped<AuthorizedClinicalHistoryHandler>();
+        services.AddScoped<PatientPreparationHandler>();
+        services.AddScoped<ClinicalEncounterHandler>();
+        services.AddScoped<ClinicalNoteHandler>();
+        services.AddScoped<ClinicalIndicationHandler>();
 
         services.AddScoped<GetClinicalHistoryHandler>();
         services.AddScoped<RecordBloodTypeHandler>();

@@ -9,7 +9,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Clinical.Infrastructure.Persistence;
 
-internal sealed class EfClinicalHistoryPersistence(
+internal sealed partial class EfClinicalHistoryPersistence(
     TenantDatabaseSessionFactory sessionFactory,
     ClinicalFieldProtector fieldProtector,
     ILogger<EfClinicalHistoryPersistence> logger) : IClinicalHistoryPersistence
@@ -183,7 +183,7 @@ internal sealed class EfClinicalHistoryPersistence(
                             txCt);
 
                         var allergyCount = await session.DbContext.Allergies
-                            .CountAsync(x => x.ClinicalRecordId == clinicalRecordId, txCt);
+                            .CountAsync(x => x.ClinicalRecordId == clinicalRecordId && x.SupersededAtUtc == null, txCt);
 
                         var previousDeclaration = history.NoKnownAllergies;
                         applyMutation(history, allergyCount);
@@ -272,7 +272,7 @@ internal sealed class EfClinicalHistoryPersistence(
                         await session.DbContext.SaveChangesAsync(txCt);
 
                         var totalAllergies = await session.DbContext.Allergies
-                            .CountAsync(x => x.ClinicalRecordId == clinicalRecordId, txCt);
+                            .CountAsync(x => x.ClinicalRecordId == clinicalRecordId && x.SupersededAtUtc == null, txCt);
 
                         return (history, allergy, totalAllergies);
                     },
@@ -489,6 +489,14 @@ internal sealed class EfClinicalHistoryPersistence(
                 ClinicalEncryptedFields.ClinicalHistory.BloodType,
                 history.BloodType,
                 ClinicalFieldSerializer.SerializeBloodType);
+            row.BloodTypeSourceCipher = fieldProtector.EncryptOptionalValue(
+                writeKey,
+                tenantId,
+                rt,
+                rowId,
+                ClinicalEncryptedFields.ClinicalHistory.BloodTypeSource,
+                history.BloodTypeSource,
+                ClinicalFieldSerializer.SerializeInformationSource);
         }
 
         row.BloodTypeRecordedAtUtc = history.BloodTypeRecordedAt;
@@ -530,8 +538,14 @@ internal sealed class EfClinicalHistoryPersistence(
             ReactionCipher = fieldProtector.EncryptOptional(writeKey, tenantId, rt, rowId, ClinicalEncryptedFields.Allergy.Reaction, allergy.Reaction, ClinicalFieldSerializer.SerializeUtf8),
             SeverityCipher = fieldProtector.EncryptOptionalValue(writeKey, tenantId, rt, rowId, ClinicalEncryptedFields.Allergy.Severity, allergy.Severity, ClinicalFieldSerializer.SerializeAllergySeverity),
             SourceCipher = fieldProtector.EncryptRequired(writeKey, tenantId, rt, rowId, ClinicalEncryptedFields.Allergy.Source, allergy.Source, ClinicalFieldSerializer.SerializeInformationSource),
+            IsProfessionalSource = allergy.Source == ClinicalInformationSource.ProfessionalRecorded,
             RecordedAtUtc = allergy.RecordedAt,
-            RecordedBy = allergy.RecordedBy
+            RecordedBy = allergy.RecordedBy,
+            SupersedesId = allergy.SupersedesId,
+            SupersededById = allergy.SupersededById,
+            SupersededAtUtc = allergy.SupersededAt,
+            SupersededBy = allergy.SupersededBy,
+            CorrectionReasonCipher = fieldProtector.EncryptOptional(writeKey, tenantId, rt, rowId, ClinicalEncryptedFields.Allergy.CorrectionReason, allergy.CorrectionReason, ClinicalFieldSerializer.SerializeUtf8)
         };
     }
 
@@ -550,8 +564,14 @@ internal sealed class EfClinicalHistoryPersistence(
             CategoryCipher = fieldProtector.EncryptRequired(writeKey, tenantId, rt, rowId, ClinicalEncryptedFields.MedicalHistoryEntry.Category, entry.Category, ClinicalFieldSerializer.SerializeMedicalHistoryCategory),
             DescriptionCipher = fieldProtector.EncryptRequired(writeKey, tenantId, rt, rowId, ClinicalEncryptedFields.MedicalHistoryEntry.Description, entry.Description, ClinicalFieldSerializer.SerializeUtf8),
             SourceCipher = fieldProtector.EncryptRequired(writeKey, tenantId, rt, rowId, ClinicalEncryptedFields.MedicalHistoryEntry.Source, entry.Source, ClinicalFieldSerializer.SerializeInformationSource),
+            IsProfessionalSource = entry.Source == ClinicalInformationSource.ProfessionalRecorded,
             RecordedAtUtc = entry.RecordedAt,
-            RecordedBy = entry.RecordedBy
+            RecordedBy = entry.RecordedBy,
+            SupersedesId = entry.SupersedesId,
+            SupersededById = entry.SupersededById,
+            SupersededAtUtc = entry.SupersededAt,
+            SupersededBy = entry.SupersededBy,
+            CorrectionReasonCipher = fieldProtector.EncryptOptional(writeKey, tenantId, rt, rowId, ClinicalEncryptedFields.MedicalHistoryEntry.CorrectionReason, entry.CorrectionReason, ClinicalFieldSerializer.SerializeUtf8)
         };
     }
 
@@ -564,6 +584,7 @@ internal sealed class EfClinicalHistoryPersistence(
         const string rt = ClinicalEncryptedFields.ClinicalHistoryRecordType;
 
         var bloodType = fieldProtector.DecryptOptionalValue(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.ClinicalHistory.BloodType, row.BloodTypeCipher, ClinicalFieldSerializer.DeserializeBloodType);
+        var bloodTypeSource = fieldProtector.DecryptOptionalValue(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.ClinicalHistory.BloodTypeSource, row.BloodTypeSourceCipher, ClinicalFieldSerializer.DeserializeInformationSource);
         var noKnownAllergies = fieldProtector.DecryptOptionalValue(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.ClinicalHistory.NoKnownAllergies, row.NoKnownAllergiesCipher, ClinicalFieldSerializer.DeserializeTrueFlag);
 
         return Domain.ClinicalHistory.ClinicalHistory.Rehydrate(
@@ -578,7 +599,8 @@ internal sealed class EfClinicalHistoryPersistence(
             row.CreatedBy,
             row.UpdatedAtUtc,
             row.UpdatedBy,
-            row.ConcurrencyStamp);
+            row.ConcurrencyStamp,
+            bloodTypeSource);
     }
 
     private Allergy DecryptAllergyRow(Guid tenantId, TenantKeyScope keyScope, AllergyRow row)
@@ -590,8 +612,9 @@ internal sealed class EfClinicalHistoryPersistence(
         var reaction = fieldProtector.DecryptOptional(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.Allergy.Reaction, row.ReactionCipher, ClinicalFieldSerializer.DeserializeUtf8);
         var severity = fieldProtector.DecryptOptionalValue(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.Allergy.Severity, row.SeverityCipher, ClinicalFieldSerializer.DeserializeAllergySeverity);
         var source = fieldProtector.DecryptRequired(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.Allergy.Source, row.SourceCipher, ClinicalFieldSerializer.DeserializeInformationSource);
+        var reason = fieldProtector.DecryptOptional(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.Allergy.CorrectionReason, row.CorrectionReasonCipher, ClinicalFieldSerializer.DeserializeUtf8);
 
-        return Allergy.Create(
+        return Allergy.Rehydrate(
             row.Id,
             row.ClinicalRecordId,
             allergen,
@@ -599,7 +622,12 @@ internal sealed class EfClinicalHistoryPersistence(
             severity,
             source,
             row.RecordedAtUtc,
-            row.RecordedBy);
+            row.RecordedBy,
+            row.SupersedesId,
+            row.SupersededById,
+            row.SupersededAtUtc,
+            row.SupersededBy,
+            reason);
     }
 
     private MedicalHistoryEntry DecryptMedicalHistoryEntryRow(
@@ -613,14 +641,20 @@ internal sealed class EfClinicalHistoryPersistence(
         var category = fieldProtector.DecryptRequired(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.MedicalHistoryEntry.Category, row.CategoryCipher, ClinicalFieldSerializer.DeserializeMedicalHistoryCategory);
         var description = fieldProtector.DecryptRequired(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.MedicalHistoryEntry.Description, row.DescriptionCipher, ClinicalFieldSerializer.DeserializeUtf8);
         var source = fieldProtector.DecryptRequired(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.MedicalHistoryEntry.Source, row.SourceCipher, ClinicalFieldSerializer.DeserializeInformationSource);
+        var reason = fieldProtector.DecryptOptional(tenantId, keyScope, rt, rowId, ClinicalEncryptedFields.MedicalHistoryEntry.CorrectionReason, row.CorrectionReasonCipher, ClinicalFieldSerializer.DeserializeUtf8);
 
-        return MedicalHistoryEntry.Create(
+        return MedicalHistoryEntry.Rehydrate(
             row.Id,
             row.ClinicalRecordId,
             category,
             description,
             source,
             row.RecordedAtUtc,
-            row.RecordedBy);
+            row.RecordedBy,
+            row.SupersedesId,
+            row.SupersededById,
+            row.SupersededAtUtc,
+            row.SupersededBy,
+            reason);
     }
 }

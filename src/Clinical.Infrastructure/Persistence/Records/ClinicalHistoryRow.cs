@@ -4,6 +4,7 @@ internal sealed class ClinicalHistoryRow
 {
     public Guid ClinicalRecordId { get; set; }
     public byte[]? BloodTypeCipher { get; set; }
+    public byte[]? BloodTypeSourceCipher { get; set; }
     public DateTimeOffset? BloodTypeRecordedAtUtc { get; set; }
     public Guid? BloodTypeRecordedBy { get; set; }
     public byte[]? NoKnownAllergiesCipher { get; set; }
