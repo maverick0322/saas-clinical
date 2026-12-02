@@ -1,0 +1,31 @@
+syntax = "proto3";
+
+package vital.clinical_encounter.v1;
+
+option csharp_namespace = "Saas.Contracts.ClinicalEncounter.V1";
+
+service ClinicalEncounterService {
+  rpc GetEncounterSummary(GetEncounterSummaryRequest)
+      returns (GetEncounterSummaryResponse);
+}
+
+message GetEncounterSummaryRequest {
+  string tenant_id = 1;
+  string encounter_id = 2;
+}
+
+message GetEncounterSummaryResponse {
+  string encounter_id = 1;
+  string tenant_id = 2;
+  string record_id = 3;
+  string patient_id = 4;
+  string specialist_id = 5;
+  EncounterSummaryStatus status = 6;
+  string ended_at_utc = 7;
+}
+
+enum EncounterSummaryStatus {
+  ENCOUNTER_SUMMARY_STATUS_UNSPECIFIED = 0;
+  EN_CURSO = 1;
+  FINALIZADA = 2;
+}

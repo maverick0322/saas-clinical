@@ -16,6 +16,44 @@ internal sealed class EfClinicalEncounterPersistence(
 {
     private const string ConcurrencyMessage = "Clinical encounter was modified concurrently.";
 
+    public async Task<Guid?> GetRecordPatientIdAuthorizedAsync(
+        Guid tenantId,
+        Guid clinicalRecordId,
+        ClinicalPatientAccessScope accessScope,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(accessScope);
+
+        if (!accessScope.AllowAllTenantPatients && accessScope.AllowedSpecialistIds.Count == 0)
+        {
+            return null;
+        }
+
+        return await ClinicalTransactionExecutor.ExecuteOperationAsync<Guid?>(
+            tenantId,
+            "resolve clinical record patient",
+            ConcurrencyMessage,
+            "Failed to resolve clinical record patient.",
+            logger,
+            async ct =>
+            {
+                await using var session = await sessionFactory.OpenVerifiedSessionAsync(tenantId, ct);
+                if (!await ClinicalAccessScopeQueries.HasClinicalRecordAccessAsync(session.DbContext, clinicalRecordId, accessScope, ct))
+                {
+                    return null;
+                }
+
+                var patientId = await session.DbContext.ClinicalRecords
+                    .AsNoTracking()
+                    .Where(r => r.Id == clinicalRecordId)
+                    .Select(r => r.PatientId)
+                    .SingleOrDefaultAsync(ct);
+
+                return patientId == Guid.Empty ? null : patientId;
+            },
+            cancellationToken);
+    }
+
     public async Task<EncounterStartResult> StartAsync(
         Guid tenantId,
         Guid clinicalRecordId,
@@ -92,7 +130,19 @@ internal sealed class EfClinicalEncounterPersistence(
 
                         session.DbContext.ClinicalEncounters.Add(EncryptForInsert(tenantId, writeKey, encounter));
                         session.DbContext.ClinicalAuditEvents.Add(EfClinicalAuditWriter.ToRow(auditEvent));
-                        await session.DbContext.SaveChangesAsync(txCt);
+
+                        try
+                        {
+                            await session.DbContext.SaveChangesAsync(txCt);
+                        }
+                        catch (DbUpdateException ex) when (IsAppointmentUniqueViolation(ex))
+                        {
+                            throw new ClinicalApplicationException(
+                                ClinicalErrorCode.BusinessRuleConflict,
+                                "This appointment is already linked to an existing clinical encounter.",
+                                ex,
+                                "CLINICAL_APPOINTMENT_ALREADY_LINKED");
+                        }
 
                         return new EncounterStartResult(encounter, reviewedPreparation);
                     },
@@ -100,6 +150,11 @@ internal sealed class EfClinicalEncounterPersistence(
             },
             cancellationToken);
     }
+
+    private static bool IsAppointmentUniqueViolation(DbUpdateException ex) =>
+        ex.InnerException is Npgsql.PostgresException pg &&
+        string.Equals(pg.SqlState, Npgsql.PostgresErrorCodes.UniqueViolation, StringComparison.Ordinal) &&
+        string.Equals(pg.ConstraintName, "ux_clinical_encounters_appointment_id", StringComparison.Ordinal);
 
     public async Task<EncounterPage?> ListByRecordAsync(
         Guid tenantId,

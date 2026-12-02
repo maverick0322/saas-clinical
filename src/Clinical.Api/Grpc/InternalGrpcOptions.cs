@@ -6,6 +6,21 @@ using Grpc.Core;
 
 namespace Clinical.Api.Grpc;
 
+public static class InternalGrpcConsumerNames
+{
+    public const string Platform = "Platform";
+    public const string Agenda = "Agenda";
+    public const string Billing = "Billing";
+    public const string Documents = "Documents";
+
+    public static readonly IReadOnlyList<string> All = [Platform, Agenda, Billing, Documents];
+}
+
+public sealed class InternalGrpcConsumerOptions
+{
+    public string ServiceKeyFilePath { get; set; } = string.Empty;
+}
+
 public sealed class InternalGrpcOptions
 {
     public const string SectionName = "InternalGrpc";
@@ -28,6 +43,8 @@ public sealed class InternalGrpcOptions
 
     public string InternalServiceKeyFilePath { get; set; } = string.Empty;
 
+    public Dictionary<string, InternalGrpcConsumerOptions> Consumers { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
     public LoadedInternalGrpcMaterial ValidateAndLoadMaterial()
     {
         if (Port is < 1 or > 65535 || Port == DefaultHttpPort)
@@ -45,8 +62,136 @@ public sealed class InternalGrpcOptions
         var keyPath = ValidateRequiredFilePath(ServerPrivateKeyPath, "InternalGrpc:ServerPrivateKeyPath");
         var certificate = LoadTlsCertificate(certPath, keyPath);
 
-        var keyBytes = LoadAndValidateInternalServiceKey();
-        return new LoadedInternalGrpcMaterial(bindIp, Port, certificate, keyBytes);
+        var consumerHashes = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        byte[]? platformKeyBytes = null;
+
+        try
+        {
+            platformKeyBytes = LoadPlatformKeyBytes();
+            if (platformKeyBytes is not null)
+            {
+                consumerHashes[InternalGrpcConsumerNames.Platform] = SHA256.HashData(platformKeyBytes);
+            }
+
+            foreach (var (rawName, consumerOpts) in Consumers)
+            {
+                var canonicalName = InternalGrpcConsumerNames.All
+                    .FirstOrDefault(x => string.Equals(x, rawName, StringComparison.OrdinalIgnoreCase))
+                    ?? throw new InvalidOperationException($"Unsupported InternalGrpc consumer '{rawName}'.");
+
+                if (string.IsNullOrWhiteSpace(consumerOpts?.ServiceKeyFilePath))
+                {
+                    continue;
+                }
+
+                if (string.Equals(canonicalName, InternalGrpcConsumerNames.Platform, StringComparison.Ordinal) &&
+                    platformKeyBytes is not null)
+                {
+                    continue;
+                }
+
+                var keyBytes = LoadAndValidateKeyFromFile(
+                    consumerOpts.ServiceKeyFilePath,
+                    $"InternalGrpc:Consumers:{canonicalName}:ServiceKeyFilePath");
+                try
+                {
+                    var hash = SHA256.HashData(keyBytes);
+                    EnsureNoDuplicateDigest(canonicalName, hash, consumerHashes);
+                    consumerHashes[canonicalName] = hash;
+                    if (string.Equals(canonicalName, InternalGrpcConsumerNames.Platform, StringComparison.Ordinal))
+                    {
+                        platformKeyBytes = keyBytes;
+                        keyBytes = [];
+                    }
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(keyBytes);
+                }
+            }
+
+            if (consumerHashes.Count == 0)
+            {
+                throw new InvalidOperationException(
+                    $"InternalGrpc internal service key must be at least {MinimumInternalKeyBytes} bytes (256 bits) when enabled.");
+            }
+
+            return new LoadedInternalGrpcMaterial(bindIp, Port, certificate, platformKeyBytes ?? [], consumerHashes);
+        }
+        catch
+        {
+            certificate.Dispose();
+            if (platformKeyBytes is not null)
+            {
+                CryptographicOperations.ZeroMemory(platformKeyBytes);
+            }
+            foreach (var h in consumerHashes.Values)
+            {
+                CryptographicOperations.ZeroMemory(h);
+            }
+            throw;
+        }
+    }
+
+    private byte[]? LoadPlatformKeyBytes()
+    {
+        if (Consumers.TryGetValue(InternalGrpcConsumerNames.Platform, out var platformConsumer) &&
+            !string.IsNullOrWhiteSpace(platformConsumer?.ServiceKeyFilePath))
+        {
+            return LoadAndValidateKeyFromFile(
+                platformConsumer.ServiceKeyFilePath,
+                "InternalGrpc:Consumers:Platform:ServiceKeyFilePath");
+        }
+
+        if (!string.IsNullOrWhiteSpace(InternalServiceKeyFilePath))
+        {
+            return LoadAndValidateKeyFromFile(InternalServiceKeyFilePath, "InternalGrpc:InternalServiceKeyFilePath");
+        }
+
+        if (!string.IsNullOrWhiteSpace(InternalServiceKey))
+        {
+            var keyBytes = Encoding.UTF8.GetBytes(InternalServiceKey.Trim());
+            if (keyBytes.Length < MinimumInternalKeyBytes)
+            {
+                CryptographicOperations.ZeroMemory(keyBytes);
+                throw new InvalidOperationException(
+                    $"InternalGrpc internal service key must be at least {MinimumInternalKeyBytes} bytes (256 bits) when enabled.");
+            }
+
+            return keyBytes;
+        }
+
+        return null;
+    }
+
+    private static byte[] LoadAndValidateKeyFromFile(string rawPath, string settingName)
+    {
+        var fullKeyPath = ValidateRequiredFilePath(rawPath, settingName);
+        var rawKey = File.ReadAllText(fullKeyPath).Trim();
+        var keyBytes = Encoding.UTF8.GetBytes(rawKey);
+        if (keyBytes.Length < MinimumInternalKeyBytes)
+        {
+            CryptographicOperations.ZeroMemory(keyBytes);
+            throw new InvalidOperationException(
+                $"{settingName} must be at least {MinimumInternalKeyBytes} bytes (256 bits) when enabled.");
+        }
+
+        return keyBytes;
+    }
+
+    private static void EnsureNoDuplicateDigest(
+        string consumerName,
+        byte[] candidateHash,
+        IReadOnlyDictionary<string, byte[]> existingHashes)
+    {
+        foreach (var (existingName, existingHash) in existingHashes)
+        {
+            if (CryptographicOperations.FixedTimeEquals(candidateHash, existingHash))
+            {
+                throw new InvalidOperationException(
+                    $"InternalGrpc consumer '{consumerName}' cannot share the same service key as '{existingName}'.");
+            }
+        }
     }
 
     private static string ValidateRequiredFilePath(string? rawPath, string settingName)
@@ -84,53 +229,41 @@ public sealed class InternalGrpcOptions
             CryptographicOperations.ZeroMemory(pkcs12Bytes);
         }
     }
-
-    private byte[] LoadAndValidateInternalServiceKey()
-    {
-        string rawKey;
-        if (!string.IsNullOrWhiteSpace(InternalServiceKeyFilePath))
-        {
-            var fullKeyPath = ValidateRequiredFilePath(InternalServiceKeyFilePath, "InternalGrpc:InternalServiceKeyFilePath");
-            rawKey = File.ReadAllText(fullKeyPath).Trim();
-        }
-        else
-        {
-            rawKey = InternalServiceKey?.Trim() ?? string.Empty;
-        }
-
-        var keyBytes = Encoding.UTF8.GetBytes(rawKey);
-        if (keyBytes.Length < MinimumInternalKeyBytes)
-        {
-            CryptographicOperations.ZeroMemory(keyBytes);
-            throw new InvalidOperationException(
-                $"InternalGrpc internal service key must be at least {MinimumInternalKeyBytes} bytes (256 bits) when enabled.");
-        }
-
-        return keyBytes;
-    }
 }
 
 public sealed class LoadedInternalGrpcMaterial(
     IPAddress bindAddress,
     int port,
     X509Certificate2 serverCertificate,
-    byte[] internalServiceKeyBytes) : IDisposable
+    byte[] internalServiceKeyBytes,
+    IReadOnlyDictionary<string, byte[]>? consumerKeyHashes = null) : IDisposable
 {
     public IPAddress BindAddress { get; } = bindAddress;
     public int Port { get; } = port;
     public X509Certificate2 ServerCertificate { get; } = serverCertificate;
     public byte[] InternalServiceKeyBytes { get; } = internalServiceKeyBytes;
+    public IReadOnlyDictionary<string, byte[]> ConsumerKeyHashes { get; } =
+        consumerKeyHashes ?? (internalServiceKeyBytes.Length >= InternalGrpcOptions.MinimumInternalKeyBytes
+            ? new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+            {
+                [InternalGrpcConsumerNames.Platform] = SHA256.HashData(internalServiceKeyBytes)
+            }
+            : new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase));
 
     public void Dispose()
     {
         ServerCertificate.Dispose();
         CryptographicOperations.ZeroMemory(InternalServiceKeyBytes);
+        foreach (var hash in ConsumerKeyHashes.Values)
+        {
+            CryptographicOperations.ZeroMemory(hash);
+        }
     }
 }
 
 internal sealed class InternalServiceKeyAuthenticator : IDisposable
 {
-    private readonly byte[] _expectedKeyDigest;
+    private readonly Dictionary<string, byte[]> _consumerKeyDigests;
 
     public InternalServiceKeyAuthenticator(byte[] expectedKeyBytes)
     {
@@ -140,10 +273,26 @@ internal sealed class InternalServiceKeyAuthenticator : IDisposable
             throw new ArgumentException("Internal service key must be at least 32 bytes.", nameof(expectedKeyBytes));
         }
 
-        _expectedKeyDigest = SHA256.HashData(expectedKeyBytes);
+        _consumerKeyDigests = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            [InternalGrpcConsumerNames.Platform] = SHA256.HashData(expectedKeyBytes)
+        };
     }
 
-    public void EnsureAuthenticated(Metadata? headers)
+    public InternalServiceKeyAuthenticator(LoadedInternalGrpcMaterial material)
+    {
+        ArgumentNullException.ThrowIfNull(material);
+        _consumerKeyDigests = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, digest) in material.ConsumerKeyHashes)
+        {
+            _consumerKeyDigests[name] = digest.ToArray();
+        }
+    }
+
+    public void EnsureAuthenticated(Metadata? headers) =>
+        EnsureAuthenticatedConsumer(headers, InternalGrpcConsumerNames.Platform);
+
+    public string EnsureAuthenticatedConsumer(Metadata? headers, params string[] allowedConsumers)
     {
         if (headers is null)
         {
@@ -181,16 +330,39 @@ internal sealed class InternalServiceKeyAuthenticator : IDisposable
         var presentedDigest = SHA256.HashData(presentedBytes);
         CryptographicOperations.ZeroMemory(presentedBytes);
 
-        var equal = CryptographicOperations.FixedTimeEquals(presentedDigest, _expectedKeyDigest);
+        string? matchedConsumer = null;
+        foreach (var (consumerName, expectedDigest) in _consumerKeyDigests)
+        {
+            if (CryptographicOperations.FixedTimeEquals(presentedDigest, expectedDigest))
+            {
+                matchedConsumer = consumerName;
+            }
+        }
+
         CryptographicOperations.ZeroMemory(presentedDigest);
 
-        if (!equal)
+        if (matchedConsumer is null)
         {
             throw new RpcException(new Status(
                 StatusCode.Unauthenticated,
                 "[CLINICAL_UNAUTHENTICATED] Invalid internal service authentication credentials."));
         }
+
+        if (!allowedConsumers.Contains(matchedConsumer, StringComparer.OrdinalIgnoreCase))
+        {
+            throw new RpcException(new Status(
+                StatusCode.PermissionDenied,
+                $"[CLINICAL_CONSUMER_FORBIDDEN] Consumer '{matchedConsumer}' is not authorized for this RPC."));
+        }
+
+        return matchedConsumer;
     }
 
-    public void Dispose() => CryptographicOperations.ZeroMemory(_expectedKeyDigest);
+    public void Dispose()
+    {
+        foreach (var digest in _consumerKeyDigests.Values)
+        {
+            CryptographicOperations.ZeroMemory(digest);
+        }
+    }
 }

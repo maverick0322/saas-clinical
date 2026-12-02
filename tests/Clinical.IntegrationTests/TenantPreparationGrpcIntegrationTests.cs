@@ -240,7 +240,7 @@ public sealed class TenantPreparationGrpcIntegrationTests(MultiTenantPostgreSqlF
             Assert.Equal(tenantA.ToString("D"), respA.TenantId);
             Assert.Equal(opA.ToString("D"), respA.OperationId);
             Assert.Equal(infraRefA, respA.InfrastructureResourceRef);
-            Assert.Contains("AddClinicalCareModel", respA.MigrationVersion, StringComparison.Ordinal);
+            Assert.Contains("AddEncounterAppointmentUniqueness", respA.MigrationVersion, StringComparison.Ordinal);
             Assert.Equal(1u, respA.EncryptionKeyVersion);
             Assert.Equal(fpA, respA.EncryptionKeyFingerprint.ToByteArray());
 
@@ -690,7 +690,7 @@ public sealed class TenantPreparationGrpcIntegrationTests(MultiTenantPostgreSqlF
             {
                 var handler = scope.ServiceProvider.GetRequiredService<EnsureClinicalTenantReadyHandler>();
                 var ready = await handler.HandleAsync(cmd, ct);
-                Assert.Contains("AddClinicalCareModel", ready.MigrationVersion, StringComparison.Ordinal);
+                Assert.Contains("AddEncounterAppointmentUniqueness", ready.MigrationVersion, StringComparison.Ordinal);
             }
 
             Guid patientId;
@@ -764,7 +764,8 @@ public sealed class TenantPreparationGrpcIntegrationTests(MultiTenantPostgreSqlF
                     [
                         "20261129072208_ExtendTenantMetadataForPreparation",
                         "20261201225345_AddPrimaryAssignmentsAndAudit",
-                        "20261202055052_AddClinicalCareModel"
+                        "20261202055052_AddClinicalCareModel",
+                        "20261202073312_AddEncounterAppointmentUniqueness"
                     ],
                     appliedAfter);
 

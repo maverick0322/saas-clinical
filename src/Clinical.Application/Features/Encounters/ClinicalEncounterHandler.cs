@@ -32,6 +32,7 @@ public sealed record EncounterPageView(
 
 public sealed class ClinicalEncounterHandler(
     IClinicalEncounterPersistence persistence,
+    IAgendaReferenceClient agendaClient,
     IClinicalAuditWriter auditWriter,
     TimeProvider timeProvider)
 {
@@ -46,6 +47,11 @@ public sealed class ClinicalEncounterHandler(
     {
         ArgumentNullException.ThrowIfNull(auth);
         ValidateGuid(clinicalRecordId, "CLINICAL_INVALID_RECORD_ID", "ClinicalRecordId");
+        if (appointmentId.HasValue)
+        {
+            ValidateGuid(appointmentId.Value, "CLINICAL_INVALID_APPOINTMENT_ID", "AppointmentId");
+        }
+
         if (preparationIdToReview.HasValue)
         {
             ValidateGuid(preparationIdToReview.Value, "CLINICAL_INVALID_PREPARATION_ID", "PreparationIdToReview");
@@ -60,6 +66,23 @@ public sealed class ClinicalEncounterHandler(
 
         await EnsureSpecialistRoleAsync(auth, "START_ENCOUNTER", "ClinicalRecord", clinicalRecordId, ct);
 
+        var scope = ClinicalAuthorizationPolicy.ResolveVisiblePatientScope(auth);
+        if (appointmentId.HasValue)
+        {
+            var recordPatientId = await persistence.GetRecordPatientIdAuthorizedAsync(
+                auth.TenantId,
+                clinicalRecordId,
+                scope,
+                ct);
+            if (!recordPatientId.HasValue)
+            {
+                await WriteDeniedAuditAsync(auth, "START_ENCOUNTER", "ClinicalRecord", clinicalRecordId, "CLINICAL_RESOURCE_NOT_FOUND", ct);
+                throw ClinicalAuthorizationPolicy.ResourceNotAccessible();
+            }
+
+            await ValidateAppointmentReferenceAsync(auth, recordPatientId.Value, appointmentId.Value, ct);
+        }
+
         var now = timeProvider.GetUtcNow();
         var encounter = ClinicalEncounter.Start(
             Guid.CreateVersion7(),
@@ -70,7 +93,6 @@ public sealed class ClinicalEncounterHandler(
             now,
             Guid.CreateVersion7());
 
-        var scope = ClinicalAuthorizationPolicy.ResolveVisiblePatientScope(auth);
         var audit = new ClinicalAuditEvent(
             Guid.CreateVersion7(),
             now,
@@ -245,6 +267,53 @@ public sealed class ClinicalEncounterHandler(
             }
 
             throw;
+        }
+    }
+
+    private async Task ValidateAppointmentReferenceAsync(
+        ClinicalAuthorizationContext auth,
+        Guid recordPatientId,
+        Guid appointmentId,
+        CancellationToken ct)
+    {
+        var reference = await agendaClient.GetAppointmentReferenceAsync(
+            auth.TenantId,
+            appointmentId,
+            auth.CorrelationId,
+            ct);
+
+        if (reference is null)
+        {
+            await WriteDeniedAuditAsync(auth, "START_ENCOUNTER", "Appointment", appointmentId, "CLINICAL_APPOINTMENT_NOT_FOUND", ct);
+            throw new ClinicalApplicationException(
+                ClinicalErrorCode.NotFound,
+                "The referenced appointment was not found.",
+                "CLINICAL_APPOINTMENT_NOT_FOUND");
+        }
+
+        if (reference.TenantId != auth.TenantId ||
+            reference.AppointmentId != appointmentId ||
+            reference.PatientId != recordPatientId ||
+            reference.SpecialistId != auth.AccountId)
+        {
+            await WriteDeniedAuditAsync(auth, "START_ENCOUNTER", "Appointment", appointmentId, "CLINICAL_APPOINTMENT_REFERENCE_MISMATCH", ct);
+            throw new ClinicalApplicationException(
+                ClinicalErrorCode.BusinessRuleConflict,
+                "The appointment does not match the patient, specialist, or clinic of this encounter.",
+                "CLINICAL_APPOINTMENT_REFERENCE_MISMATCH");
+        }
+
+        if (reference.Status is not (
+            AgendaAppointmentStatus.Programada or
+            AgendaAppointmentStatus.Confirmada or
+            AgendaAppointmentStatus.EnCurso or
+            AgendaAppointmentStatus.Completada))
+        {
+            await WriteDeniedAuditAsync(auth, "START_ENCOUNTER", "Appointment", appointmentId, "CLINICAL_APPOINTMENT_INVALID_STATE", ct);
+            throw new ClinicalApplicationException(
+                ClinicalErrorCode.BusinessRuleConflict,
+                $"Appointment status '{reference.Status}' is not eligible to start a clinical encounter.",
+                "CLINICAL_APPOINTMENT_INVALID_STATE");
         }
     }
 

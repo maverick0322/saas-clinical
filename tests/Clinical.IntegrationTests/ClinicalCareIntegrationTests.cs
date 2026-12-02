@@ -417,10 +417,10 @@ public sealed class ClinicalCareIntegrationTests : IAsyncLifetime
         var prep = (await prepResp.Content.ReadFromJsonAsync<PatientPreparationView>())!;
         Assert.Equal(24.91m, prep.Measurements.Bmi);
 
-        // D. AppointmentId non-null rejected (400)
+        // D. AppointmentId empty rejected (400)
         Assert.Equal(HttpStatusCode.BadRequest, (await client.SendAsync(AuthedJson(
             HttpMethod.Post, $"/v1/clinical-records/{created.ClinicalRecordId:D}/encounters", spec1Jwt,
-            new StartEncounterHttpRequest("Consulta", AppointmentId: Guid.NewGuid())))).StatusCode);
+            new StartEncounterHttpRequest("Consulta", AppointmentId: Guid.Empty)))).StatusCode);
 
         // Start encounter with atomic preparation review (with concurrency stamp)
         var encResp = await client.SendAsync(AuthedJson(
@@ -567,7 +567,7 @@ public sealed class ClinicalCareIntegrationTests : IAsyncLifetime
         {
             var prep = scope.ServiceProvider.GetRequiredService<EnsureClinicalTenantReadyHandler>();
             var r1 = await prep.HandleAsync(prepCmd, CancellationToken.None);
-            Assert.Contains("AddClinicalCareModel", r1.MigrationVersion, StringComparison.Ordinal);
+            Assert.Contains("AddEncounterAppointmentUniqueness", r1.MigrationVersion, StringComparison.Ordinal);
 
             var r2 = await prep.HandleAsync(prepCmd, CancellationToken.None);
             Assert.Equal(r1.MigrationVersion, r2.MigrationVersion);
@@ -583,7 +583,7 @@ public sealed class ClinicalCareIntegrationTests : IAsyncLifetime
 
         await using (var dbVerify = _pgFixture.CreateDbContext(pg.VerifyFullConnectionString))
         {
-            Assert.Equal(4, (await dbVerify.Database.GetAppliedMigrationsAsync()).Count());
+            Assert.Equal(5, (await dbVerify.Database.GetAppliedMigrationsAsync()).Count());
             Assert.False(dbVerify.Database.HasPendingModelChanges());
             Assert.Equal(0, await dbVerify.TreatingSpecialistAssignments.CountAsync());
             Assert.Equal(0, await dbVerify.PatientPreparations.CountAsync());

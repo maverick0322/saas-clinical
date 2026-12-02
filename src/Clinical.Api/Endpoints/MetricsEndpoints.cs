@@ -1,0 +1,36 @@
+using Clinical.Api.Http;
+using Clinical.Application.Features.Metrics;
+using Microsoft.AspNetCore.Mvc;
+
+namespace Clinical.Api.Endpoints;
+
+internal static class MetricsEndpoints
+{
+    public static void MapMetricsEndpoints(this IEndpointRouteBuilder endpoints)
+    {
+        endpoints.MapGet("/v1/metrics/clinic/encounters", async (
+                [FromQuery] string? fromDateGmt6,
+                [FromQuery] string? toDateGmt6,
+                HttpContext httpContext,
+                ClinicalAuthorizationRequestExecutor executor,
+                GetClinicEncountersMetricHandler handler,
+                CancellationToken ct) =>
+            await executor.ExecuteAsync(
+                httpContext,
+                async (auth, token) => Results.Ok(await handler.HandleAsync(
+                    auth,
+                    fromDateGmt6,
+                    toDateGmt6,
+                    token)),
+                ct))
+            .WithTags("Metrics")
+            .RequireAuthorization()
+            .WithName("GetClinicEncountersMetric")
+            .WithSummary("Get completed clinical encounters count for BI within optional GMT-6 date range")
+            .Produces<ClinicalKpiEnvelopeView>(StatusCodes.Status200OK)
+            .Produces<ProblemDetails>(StatusCodes.Status400BadRequest)
+            .Produces<ProblemDetails>(StatusCodes.Status401Unauthorized)
+            .Produces<ProblemDetails>(StatusCodes.Status403Forbidden)
+            .Produces<ProblemDetails>(StatusCodes.Status503ServiceUnavailable);
+    }
+}

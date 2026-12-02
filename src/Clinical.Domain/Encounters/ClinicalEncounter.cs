@@ -58,11 +58,11 @@ public sealed class ClinicalEncounter
         DomainTextValidation.RequireNonEmptyGuid(specialistAccountId, "INVALID_SPECIALIST_ID", "SpecialistAccountId");
         DomainTextValidation.RequireNonEmptyGuid(concurrencyStamp, "INVALID_CONCURRENCY_STAMP", "ConcurrencyStamp");
 
-        if (appointmentId.HasValue)
+        if (appointmentId.HasValue && appointmentId.Value == Guid.Empty)
         {
             throw new ClinicalDomainException(
-                "AGENDA_INTEGRATION_NOT_ENABLED",
-                "AppointmentId cannot be validated because Agenda integration is deferred to CLINICAL-07.");
+                "INVALID_APPOINTMENT_ID",
+                "AppointmentId cannot be empty when provided.");
         }
 
         var nReason = DomainTextValidation.RequireMultiLine(reason, ReasonMaxLength, "INVALID_ENCOUNTER_REASON", "Reason");
@@ -71,7 +71,7 @@ public sealed class ClinicalEncounter
             id,
             clinicalRecordId,
             specialistAccountId,
-            appointmentId: null,
+            appointmentId,
             nReason,
             EncounterStatus.InProgress,
             ClinicalClock.NormalizeUtc(utcNow),

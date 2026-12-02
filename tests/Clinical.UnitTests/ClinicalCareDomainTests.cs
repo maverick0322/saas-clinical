@@ -121,9 +121,11 @@ public sealed class ClinicalCareDomainTests
         var specId = Guid.NewGuid();
         var otherSpec = Guid.NewGuid();
 
-        // AppointmentId rejected until CLINICAL-07
+        // AppointmentId empty rejected, valid non-empty AppointmentId accepted
         Assert.Throws<ClinicalDomainException>(() =>
-            ClinicalEncounter.Start(Guid.NewGuid(), Guid.NewGuid(), specId, Guid.NewGuid(), "Motivo", now, Guid.NewGuid()));
+            ClinicalEncounter.Start(Guid.NewGuid(), Guid.NewGuid(), specId, Guid.Empty, "Motivo", now, Guid.NewGuid()));
+        var linkedEnc = ClinicalEncounter.Start(Guid.NewGuid(), Guid.NewGuid(), specId, Guid.NewGuid(), "Con cita", now, Guid.NewGuid());
+        Assert.NotNull(linkedEnc.AppointmentId);
 
         var enc = ClinicalEncounter.Start(Guid.NewGuid(), Guid.NewGuid(), specId, null, "Control general", now, Guid.NewGuid());
         Assert.Equal(EncounterStatus.InProgress, enc.Status);

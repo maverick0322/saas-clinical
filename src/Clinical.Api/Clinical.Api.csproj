@@ -14,6 +14,12 @@
     <Protobuf Include="..\..\docs\contracts\proto\platform_clinical\v1\platform_clinical.proto"
               GrpcServices="Both"
               Link="Protos\platform_clinical.proto" />
+    <Protobuf Include="..\..\docs\contracts\proto\clinical_access\v1\clinical_access.proto"
+              GrpcServices="Both"
+              Link="Protos\clinical_access.proto" />
+    <Protobuf Include="..\..\docs\contracts\proto\clinical_encounter\v1\clinical_encounter.proto"
+              GrpcServices="Both"
+              Link="Protos\clinical_encounter.proto" />
   </ItemGroup>
 
   <ItemGroup>
