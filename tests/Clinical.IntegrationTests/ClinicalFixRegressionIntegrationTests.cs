@@ -517,27 +517,47 @@ public sealed class ClinicalFixRegressionIntegrationTests : IAsyncLifetime
 
         Assert.True(lockObserved, "Expected concurrent PUT transaction to block on clinical_records row lock.");
 
-        // Inside the holding transaction, end specLinked and assign specUnlinked
-        await using (var endCmd = new NpgsqlCommand(
-                         "UPDATE clinical.primary_specialist_assignments SET ended_at_utc = now(), ended_by_account_id = @actor WHERE clinical_record_id = @rid AND ended_at_utc IS NULL",
+        // Inside the holding transaction, end specLinked and assign specUnlinked using a deterministic instant strictly after persisted assigned_at_utc
+        DateTimeOffset currentAssignedAtUtc;
+        await using (var selectAssignedCmd = new NpgsqlCommand(
+                         "SELECT assigned_at_utc FROM clinical.primary_specialist_assignments WHERE clinical_record_id = @rid AND ended_at_utc IS NULL",
                          lockConn,
                          lockTx))
         {
+            selectAssignedCmd.Parameters.AddWithValue("rid", created.ClinicalRecordId);
+            var scalar = await selectAssignedCmd.ExecuteScalarAsync();
+            Assert.NotNull(scalar);
+            currentAssignedAtUtc = scalar is DateTimeOffset dto
+                ? dto.ToUniversalTime()
+                : new DateTimeOffset(DateTime.SpecifyKind((DateTime)scalar, DateTimeKind.Utc));
+        }
+
+        var reassignAtUtc = currentAssignedAtUtc.AddMilliseconds(1);
+
+        await using (var endCmd = new NpgsqlCommand(
+                         "UPDATE clinical.primary_specialist_assignments SET ended_at_utc = @reassignAt, ended_by_account_id = @actor WHERE clinical_record_id = @rid AND ended_at_utc IS NULL",
+                         lockConn,
+                         lockTx))
+        {
+            endCmd.Parameters.AddWithValue("reassignAt", reassignAtUtc);
             endCmd.Parameters.AddWithValue("actor", admin1);
             endCmd.Parameters.AddWithValue("rid", created.ClinicalRecordId);
-            await endCmd.ExecuteNonQueryAsync();
+            var endedRows = await endCmd.ExecuteNonQueryAsync();
+            Assert.Equal(1, endedRows);
         }
 
         await using (var insCmd = new NpgsqlCommand(
-                         "INSERT INTO clinical.primary_specialist_assignments (id, clinical_record_id, specialist_account_id, assigned_at_utc, assigned_by_account_id) VALUES (@id, @rid, @spec, now(), @actor)",
+                         "INSERT INTO clinical.primary_specialist_assignments (id, clinical_record_id, specialist_account_id, assigned_at_utc, assigned_by_account_id) VALUES (@id, @rid, @spec, @reassignAt, @actor)",
                          lockConn,
                          lockTx))
         {
             insCmd.Parameters.AddWithValue("id", Guid.CreateVersion7());
             insCmd.Parameters.AddWithValue("rid", created.ClinicalRecordId);
             insCmd.Parameters.AddWithValue("spec", specUnlinked);
+            insCmd.Parameters.AddWithValue("reassignAt", reassignAtUtc);
             insCmd.Parameters.AddWithValue("actor", admin1);
-            await insCmd.ExecuteNonQueryAsync();
+            var insertedRows = await insCmd.ExecuteNonQueryAsync();
+            Assert.Equal(1, insertedRows);
         }
 
         await lockTx.CommitAsync();
@@ -922,13 +942,26 @@ public sealed class ClinicalFixRegressionIntegrationTests : IAsyncLifetime
         Action<WebApplication> configureEndpoints)
     {
         var builder = WebApplication.CreateBuilder();
+        using var portProbe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        portProbe.Start();
+        var port = ((IPEndPoint)portProbe.LocalEndpoint).Port;
+        portProbe.Stop();
+
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
-            kestrel.Listen(IPAddress.Loopback, 0, listen =>
+            kestrel.Listen(IPAddress.Loopback, port, listen =>
             {
                 listen.Protocols = HttpProtocols.Http2;
                 listen.UseHttps(serverCert);
             });
+            if (System.Net.Sockets.Socket.OSSupportsIPv6)
+            {
+                kestrel.Listen(IPAddress.IPv6Loopback, port, listen =>
+                {
+                    listen.Protocols = HttpProtocols.Http2;
+                    listen.UseHttps(serverCert);
+                });
+            }
         });
 
         configureServices(builder.Services);
@@ -936,7 +969,6 @@ public sealed class ClinicalFixRegressionIntegrationTests : IAsyncLifetime
         configureEndpoints(app);
         await app.StartAsync();
 
-        var port = new Uri(app.Urls.Single()).Port;
         return (app, $"https://localhost:{port}");
     }
 

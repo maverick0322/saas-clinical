@@ -603,6 +603,112 @@ public sealed class ClinicalInteroperabilityIntegrationTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task MetricsBi_BySpecialistHistoricalAttributionAuditAndOpenApi_WorksEndToEnd()
+    {
+        await _pgFixture.ResetClinicalDataAsync();
+
+        var t1 = _pgFixture.Tenant1Id;
+        var t2 = _pgFixture.Tenant2Id;
+        var admin1 = Guid.NewGuid();
+        var spec1 = Guid.NewGuid();
+        var spec2 = Guid.NewGuid();
+        var admin2 = Guid.NewGuid();
+
+        SeedActive(t1, admin1, OrganizationalRole.AdminClinica, canRegister: true, canAssignInitial: true);
+        SeedActive(t1, spec1, OrganizationalRole.Especialista, canRegister: true);
+        SeedActive(t1, spec2, OrganizationalRole.Especialista, canRegister: true);
+        SeedActive(t2, admin2, OrganizationalRole.AdminClinica, canRegister: true, canAssignInitial: true);
+        _identityState.Specialists[(t1, spec1)] = new IdentitySpecialistInfo(true, "Dra. Uno", "General");
+        _identityState.Specialists[(t1, spec2)] = new IdentitySpecialistInfo(true, "Dr. Dos", "Cardiología");
+
+        await using var factory = CreateApiFactory().WithWebHostBuilder(b =>
+            b.ConfigureAppConfiguration((_, cfg) =>
+                cfg.AddInMemoryCollection(new Dictionary<string, string?> { ["OpenApi:Enabled"] = "true" })));
+        using var client = factory.CreateClient();
+        var admin1Jwt = MintJwt(t1, admin1, "ADMIN_CLINICA");
+        var spec1Jwt = MintJwt(t1, spec1, "ESPECIALISTA");
+        var spec2Jwt = MintJwt(t1, spec2, "ESPECIALISTA");
+        var admin2Jwt = MintJwt(t2, admin2, "ADMIN_CLINICA");
+
+        // Register patient, assign spec1, create 2 finalized encounters by spec1 and 1 in-progress by spec1
+        var reg = (await (await client.SendAsync(AuthedJson(HttpMethod.Post, "/v1/patients", admin1Jwt,
+            new RegisterPatientHttpRequest("Ana", "Gómez", null, new DateOnly(1990, 5, 10))))).Content.ReadFromJsonAsync<RegisterPatientHttpResponse>())!;
+        await client.SendAsync(AuthedJson(HttpMethod.Post, $"/v1/clinical-records/{reg.ClinicalRecordId:D}/primary-assignment", admin1Jwt,
+            new AssignPrimarySpecialistHttpRequest(spec1)));
+
+        for (var i = 0; i < 2; i++)
+        {
+            var e = (await (await client.SendAsync(AuthedJson(HttpMethod.Post, $"/v1/clinical-records/{reg.ClinicalRecordId:D}/encounters", spec1Jwt,
+                new StartEncounterHttpRequest($"Motivo sensible secreto {i}")))).Content.ReadFromJsonAsync<EncounterStartView>())!;
+            await client.SendAsync(AuthedJson(HttpMethod.Post, $"/v1/encounters/{e.Encounter.Id:D}/finalize", spec1Jwt,
+                new FinalizeEncounterHttpRequest(e.Encounter.ConcurrencyStamp)));
+        }
+
+        await client.SendAsync(AuthedJson(HttpMethod.Post, $"/v1/clinical-records/{reg.ClinicalRecordId:D}/encounters", spec1Jwt,
+            new StartEncounterHttpRequest("En curso no contabilizada")));
+
+        // Register a second patient for spec2 and deactivate spec1; spec2 finalizes 1 encounter
+        var reg2 = (await (await client.SendAsync(AuthedJson(HttpMethod.Post, "/v1/patients", admin1Jwt,
+            new RegisterPatientHttpRequest("Carlos", "Ruiz", null, new DateOnly(1988, 3, 20))))).Content.ReadFromJsonAsync<RegisterPatientHttpResponse>())!;
+        var assign2Resp = await client.SendAsync(AuthedJson(HttpMethod.Post, $"/v1/clinical-records/{reg2.ClinicalRecordId:D}/primary-assignment", admin1Jwt,
+            new AssignPrimarySpecialistHttpRequest(spec2)));
+        Assert.True(assign2Resp.IsSuccessStatusCode);
+        _identityState.Specialists[(t1, spec1)] = new IdentitySpecialistInfo(false, "Dra. Uno", "General");
+
+        var startSpec2Resp = await client.SendAsync(AuthedJson(HttpMethod.Post, $"/v1/clinical-records/{reg2.ClinicalRecordId:D}/encounters", spec2Jwt,
+            new StartEncounterHttpRequest("Atención Dos")));
+        Assert.Equal(HttpStatusCode.Created, startSpec2Resp.StatusCode);
+        var eSpec2 = (await startSpec2Resp.Content.ReadFromJsonAsync<EncounterStartView>())!;
+        await client.SendAsync(AuthedJson(HttpMethod.Post, $"/v1/encounters/{eSpec2.Encounter.Id:D}/finalize", spec2Jwt,
+            new FinalizeEncounterHttpRequest(eSpec2.Encounter.ConcurrencyStamp)));
+
+        // Query metric -> total 3, spec1=2 (historical attribution preserved!), spec2=1
+        var rawResp = await client.SendAsync(AuthedRequest(HttpMethod.Get, "/v1/metrics/clinic/encounters", admin1Jwt));
+        Assert.Equal(HttpStatusCode.OK, rawResp.StatusCode);
+        var rawJson = await rawResp.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("Motivo sensible", rawJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Ana", rawJson, StringComparison.OrdinalIgnoreCase);
+
+        var metric = System.Text.Json.JsonSerializer.Deserialize<ClinicalKpiEnvelopeView>(
+            rawJson,
+            new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!;
+        Assert.Equal("AVAILABLE", metric.Status);
+        Assert.NotNull(metric.Data);
+        Assert.Equal(3, metric.Data.CompletedEncounters);
+        Assert.Equal(2, metric.Data.BySpecialist.Count);
+        Assert.Equal(2, metric.Data.BySpecialist.Single(s => s.SpecialistId == spec1).CompletedEncounters);
+        Assert.Equal(1, metric.Data.BySpecialist.Single(s => s.SpecialistId == spec2).CompletedEncounters);
+        Assert.Equal(metric.Data.CompletedEncounters, metric.Data.BySpecialist.Sum(s => s.CompletedEncounters));
+
+        // Empty period -> 0 real & empty bySpecialist
+        var emptyMetric = (await (await client.SendAsync(AuthedRequest(HttpMethod.Get, "/v1/metrics/clinic/encounters?fromDateGmt6=2025-01-01&toDateGmt6=2025-01-31", admin1Jwt)))
+            .Content.ReadFromJsonAsync<ClinicalKpiEnvelopeView>())!;
+        Assert.Equal(0, emptyMetric.Data!.CompletedEncounters);
+        Assert.Empty(emptyMetric.Data.BySpecialist);
+
+        // Tenant 2 isolated
+        var t2Metric = (await (await client.SendAsync(AuthedRequest(HttpMethod.Get, "/v1/metrics/clinic/encounters", admin2Jwt)))
+            .Content.ReadFromJsonAsync<ClinicalKpiEnvelopeView>())!;
+        Assert.Equal(0, t2Metric.Data!.CompletedEncounters);
+
+        // Verify audit event persisted in Tenant 1 DB
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var sessionFactory = scope.ServiceProvider.GetRequiredService<TenantDatabaseSessionFactory>();
+            await using var session = await sessionFactory.OpenVerifiedSessionAsync(t1, CancellationToken.None);
+            var auditCount = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.CountAsync(
+                session.DbContext.ClinicalAuditEvents,
+                a => a.Operation == "GET_CLINIC_ENCOUNTERS_METRIC" && a.Outcome == "Succeeded");
+            Assert.True(auditCount >= 2);
+        }
+
+        // OpenAPI includes bySpecialist
+        var openApi = await client.GetStringAsync("/openapi/v1.json");
+        Assert.Contains("/v1/metrics/clinic/encounters", openApi, StringComparison.Ordinal);
+        Assert.Contains("bySpecialist", openApi, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task AgendaConcurrency_TwoSimultaneousStartsForSameAppointment_YieldOne201One409AndNoPartialPrepOrAudit()
     {
         await _pgFixture.ResetClinicalDataAsync();
