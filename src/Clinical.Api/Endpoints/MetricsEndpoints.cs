@@ -26,7 +26,11 @@ internal static class MetricsEndpoints
             .WithTags("Metrics")
             .RequireAuthorization()
             .WithName("GetClinicEncountersMetric")
-            .WithSummary("Get completed clinical encounters count for BI within optional GMT-6 date range")
+            .WithSummary("Get completed clinical encounters count and specialist breakdown for BI within optional GMT-6 date range")
+            .WithDescription(
+                "Restricted to AdminClinica within the authenticated tenant. Counts finalized encounters (Status=FINALIZADA) " +
+                "filtered by EndedAtUtc in half-open GMT-6 bounds [from 06:00:00Z, to+1d 06:00:00Z), grouped by historical " +
+                "SpecialistAccountId without decrypting or exposing sensitive clinical data, and writes an audit event.")
             .Produces<ClinicalKpiEnvelopeView>(StatusCodes.Status200OK)
             .Produces<ProblemDetails>(StatusCodes.Status400BadRequest)
             .Produces<ProblemDetails>(StatusCodes.Status401Unauthorized)
