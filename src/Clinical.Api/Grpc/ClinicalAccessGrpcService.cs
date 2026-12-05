@@ -1,3 +1,4 @@
+using Clinical.Application.Common;
 using Clinical.Application.Features.Interoperability;
 using Grpc.Core;
 using Saas.Contracts.ClinicalAccess.V1;
@@ -7,9 +8,45 @@ namespace Clinical.Api.Grpc;
 internal sealed class ClinicalAccessGrpcService(
     InternalServiceKeyAuthenticator authenticator,
     EvaluateInternalAccessHandler handler,
+    IPatientPersistence patients,
     ILogger<ClinicalAccessGrpcService> logger)
     : ClinicalAccessService.ClinicalAccessServiceBase
 {
+    public override async Task<EvaluatePrescriptionAccessResponse> EvaluatePrescriptionAccess(
+        EvaluatePrescriptionAccessRequest request,
+        ServerCallContext context)
+    {
+        EnsureHttps(context);
+        authenticator.EnsureAuthenticatedConsumer(context.RequestHeaders, InternalGrpcConsumerNames.Prescription);
+        var tenant = ParseRequiredUuid(request.TenantId, "tenant_id", "CLINICAL_INVALID_TENANT_ID");
+        var actor = ParseRequiredUuid(request.SpecialistAccountId, "specialist_account_id", "CLINICAL_INVALID_ACTOR_ID");
+        var patientId = ParseRequiredUuid(request.PatientId, "patient_id", "CLINICAL_INVALID_PATIENT_ID");
+        var record = ParseRequiredUuid(request.RecordId, "record_id", "CLINICAL_INVALID_RECORD_ID");
+        var encounter = ParseRequiredUuid(request.EncounterId, "encounter_id", "CLINICAL_INVALID_ENCOUNTER_ID");
+
+        try
+        {
+            var patient = await handler.EvaluatePrescriptionAccessAsync(
+                tenant, actor, patientId, record, encounter, ResolveCorrelationId(context), patients, context.CancellationToken);
+            return patient is null
+                ? new EvaluatePrescriptionAccessResponse { Outcome = AccessEvaluationOutcome.Denied }
+                : new EvaluatePrescriptionAccessResponse
+                {
+                    Outcome = AccessEvaluationOutcome.Allowed,
+                    TenantId = tenant.ToString("D"),
+                    PatientId = patientId.ToString("D"),
+                    RecordId = record.ToString("D"),
+                    EncounterId = encounter.ToString("D"),
+                    PatientDisplayName = patient.Patient.FullName,
+                    PatientCode = patient.Patient.PatientCode
+                };
+        }
+        catch (Exception ex) when (ex is not RpcException)
+        {
+            throw ClinicalGrpcStatusMapper.ToRpcException(ex, logger, context.CancellationToken);
+        }
+    }
+
     public override async Task<EvaluatePatientAccessResponse> EvaluatePatientAccess(
         EvaluatePatientAccessRequest request,
         ServerCallContext context)

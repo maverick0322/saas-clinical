@@ -9,6 +9,26 @@ service ClinicalAccessService {
       returns (EvaluatePatientAccessResponse);
   rpc GetAuthorizedPatientScope(GetAuthorizedPatientScopeRequest)
       returns (GetAuthorizedPatientScopeResponse);
+  rpc EvaluatePrescriptionAccess(EvaluatePrescriptionAccessRequest)
+      returns (EvaluatePrescriptionAccessResponse);
+}
+
+message EvaluatePrescriptionAccessRequest {
+  string tenant_id = 1;
+  string specialist_account_id = 2;
+  string patient_id = 3;
+  string record_id = 4;
+  string encounter_id = 5;
+}
+
+message EvaluatePrescriptionAccessResponse {
+  AccessEvaluationOutcome outcome = 1;
+  string tenant_id = 2;
+  string patient_id = 3;
+  string record_id = 4;
+  string encounter_id = 5;
+  string patient_display_name = 6;
+  string patient_code = 7;
 }
 
 message EvaluatePatientAccessRequest {

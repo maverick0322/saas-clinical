@@ -60,3 +60,9 @@ Cualquier cruce de consumidor/capacidad devuelve `StatusCode.PermissionDenied` (
 - Roslyn CC (`src/`): `TOTAL_METHODS=645`, `METHODS_GT_10=12` (acotados CC 11–18).
 - Docker: usuario no root `uid=1654(app)` y smoke checks `/health/live` (`200`), `/health/ready` (`200`), `/health/unknown` (`404`), `POST /v1/patients/search` (`401`).
 - Dictamen local: **`CLINICAL07_LOCAL_PASS`**.
+
+## Extensión CLINICAL-INT-01
+
+`ClinicalAccessService.EvaluatePrescriptionAccess` requiere la credencial de Prescription en `InternalGrpc__Consumers__Prescription__ServiceKeyFilePath`. Comprueba el actor ESPECIALISTA con Platform e Identity y la relación clínica vigente para el paciente, expediente y atención. Ante denegación omite los datos del paciente. Una decisión permitida devuelve nombre y código del paciente junto a los UUID evaluados. Prescription obtiene el nombre de la clínica de Platform y la atribución profesional de Identity.
+
+El ámbito de carga documental exige `CanUploadStudies` efectivo. La lectura documental conserva el acceso de especialistas y auxiliares con vínculo vigente.
