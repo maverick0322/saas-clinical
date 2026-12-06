@@ -290,6 +290,9 @@ public sealed class ClinicalInteroperabilityIntegrationTests : IAsyncLifetime
         File.WriteAllText(aKeyFile, agendaConsumerKey);
         File.WriteAllText(bKeyFile, billingConsumerKey);
         File.WriteAllText(dKeyFile, docsConsumerKey);
+        var prescriptionKey = "prescription-" + Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        var rxKeyFile = Path.Combine(_tempDir, "c-prescription.key");
+        File.WriteAllText(rxKeyFile, prescriptionKey);
 
         var grpcOpts = new InternalGrpcOptions
         {
@@ -302,7 +305,8 @@ public sealed class ClinicalInteroperabilityIntegrationTests : IAsyncLifetime
                 [InternalGrpcConsumerNames.Platform] = new() { ServiceKeyFilePath = pKeyFile },
                 [InternalGrpcConsumerNames.Agenda] = new() { ServiceKeyFilePath = aKeyFile },
                 [InternalGrpcConsumerNames.Billing] = new() { ServiceKeyFilePath = bKeyFile },
-                [InternalGrpcConsumerNames.Documents] = new() { ServiceKeyFilePath = dKeyFile }
+                [InternalGrpcConsumerNames.Documents] = new() { ServiceKeyFilePath = dKeyFile },
+                [InternalGrpcConsumerNames.Prescription] = new() { ServiceKeyFilePath = rxKeyFile }
             }
         };
         using var material = grpcOpts.ValidateAndLoadMaterial();
@@ -429,6 +433,53 @@ public sealed class ClinicalInteroperabilityIntegrationTests : IAsyncLifetime
             Assert.Equal(regAssigned.PatientId.ToString("D"), summary.PatientId);
             Assert.Equal(EncounterSummaryStatus.EnCurso, summary.Status);
             Assert.Equal(string.Empty, summary.EndedAtUtc);
+
+            _identityState.Accounts[(t1, spec1)] = _identityState.Accounts[(t1, spec1)] with { CanUploadStudies = false };
+            var uploadScope = await accessClient.GetAuthorizedPatientScopeAsync(new GetAuthorizedPatientScopeRequest
+            {
+                TenantId = t1.ToString("D"),
+                ActorAccountId = spec1.ToString("D"),
+                ClaimedRole = "ESPECIALISTA",
+                Capability = ClinicalAccessCapability.DocumentsUploadStudy
+            }, headers: KeyMeta(docsConsumerKey));
+            Assert.Equal(AuthorizedScopeKind.Empty, uploadScope.ScopeKind);
+            Assert.Empty(uploadScope.AllowedPatientIds);
+
+            var rx = new EvaluatePrescriptionAccessRequest
+            {
+                TenantId = t1.ToString("D"),
+                SpecialistAccountId = spec1.ToString("D"),
+                PatientId = regAssigned.PatientId.ToString("D"),
+                RecordId = regAssigned.ClinicalRecordId.ToString("D"),
+                EncounterId = enc.Encounter.Id.ToString("D")
+            };
+            var allowedRx = await accessClient.EvaluatePrescriptionAccessAsync(rx, headers: KeyMeta(prescriptionKey));
+            Assert.Equal(AccessEvaluationOutcome.Allowed, allowedRx.Outcome);
+            Assert.Equal("Pedro Lara", allowedRx.PatientDisplayName);
+            Assert.Equal(regAssigned.PatientCode, allowedRx.PatientCode);
+
+            var wrongConsumer = await Assert.ThrowsAsync<RpcException>(async () =>
+                await accessClient.EvaluatePrescriptionAccessAsync(rx, headers: KeyMeta(docsConsumerKey)));
+            Assert.Equal(StatusCode.PermissionDenied, wrongConsumer.StatusCode);
+
+            var duplicateKey = KeyMeta(prescriptionKey);
+            duplicateKey.Add(InternalGrpcOptions.ServiceKeyHeaderName, prescriptionKey);
+            var duplicate = await Assert.ThrowsAsync<RpcException>(async () =>
+                await accessClient.EvaluatePrescriptionAccessAsync(rx, headers: duplicateKey));
+            Assert.Equal(StatusCode.Unauthenticated, duplicate.StatusCode);
+
+            var wrongEncounter = rx.Clone();
+            wrongEncounter.EncounterId = Guid.NewGuid().ToString("D");
+            var missing = await accessClient.EvaluatePrescriptionAccessAsync(wrongEncounter, headers: KeyMeta(prescriptionKey));
+            Assert.Equal(AccessEvaluationOutcome.Denied, missing.Outcome);
+            Assert.Empty(missing.PatientDisplayName);
+
+            rx.SpecialistAccountId = otherSpec.ToString("D");
+            var deniedRx = await accessClient.EvaluatePrescriptionAccessAsync(rx, headers: KeyMeta(prescriptionKey));
+            Assert.Equal(AccessEvaluationOutcome.Denied, deniedRx.Outcome);
+            Assert.Empty(deniedRx.PatientDisplayName);
+            Assert.Empty(deniedRx.PatientCode);
+            Assert.Empty(deniedRx.RecordId);
 
             // 6. Role mismatch / inactive account / suspended tenant fail-closed
             var mismatchEx = await Assert.ThrowsAsync<RpcException>(async () =>
@@ -1409,7 +1460,7 @@ public sealed class ClinicalInteroperabilityIntegrationTests : IAsyncLifetime
     }
 
     private sealed record PlatformTenantState(TenantOperationalState State, bool MayAuthenticate);
-    private sealed record IdentityAccountState(OrganizationalRole Role, bool Active, bool MustChangePassword, bool CanRegisterPatients, bool CanAssignInitialPrimary, IReadOnlyList<Guid> LinkedSpecialistIds);
+    private sealed record IdentityAccountState(OrganizationalRole Role, bool Active, bool MustChangePassword, bool CanRegisterPatients, bool CanAssignInitialPrimary, IReadOnlyList<Guid> LinkedSpecialistIds, bool CanUploadStudies = true);
     private sealed record IdentitySpecialistInfo(bool Active, string FullName, string Specialty);
     private sealed record FakeAgendaAppointment(Guid TenantId, Guid AppointmentId, Guid PatientId, Guid SpecialistId, AppointmentStatus Status);
 
@@ -1459,7 +1510,7 @@ public sealed class ClinicalInteroperabilityIntegrationTests : IAsyncLifetime
             var resp = new GetAccountAuthorizationContextResponse
             {
                 TenantId = tid.ToString("D"), AccountId = aid.ToString("D"), Role = acc.Role, Active = acc.Active, MustChangePassword = acc.MustChangePassword,
-                Permissions = new StaffPermissionsSnapshot { CanPrescribe = acc.Role == OrganizationalRole.Especialista, CanRegisterPatients = acc.CanRegisterPatients, CanAssignInitialPrimary = acc.CanAssignInitialPrimary, CanUploadStudies = true }
+                Permissions = new StaffPermissionsSnapshot { CanPrescribe = acc.Role == OrganizationalRole.Especialista, CanRegisterPatients = acc.CanRegisterPatients, CanAssignInitialPrimary = acc.CanAssignInitialPrimary, CanUploadStudies = acc.CanUploadStudies }
             };
             foreach (var s in acc.LinkedSpecialistIds) resp.LinkedSpecialistIds.Add(s.ToString("D"));
             return Task.FromResult(resp);
