@@ -3,7 +3,13 @@ using Clinical.Application.Common;
 
 namespace Clinical.Application.Features.Metrics;
 
-public sealed record ClinicEncountersKpiData(int CompletedEncounters);
+public sealed record SpecialistCompletedEncountersView(
+    Guid SpecialistId,
+    int CompletedEncounters);
+
+public sealed record ClinicEncountersKpiData(
+    int CompletedEncounters,
+    IReadOnlyList<SpecialistCompletedEncountersView> BySpecialist);
 
 public sealed record ClinicalKpiEnvelopeView(
     string KpiKey,
@@ -35,7 +41,7 @@ public sealed class GetClinicEncountersMetricHandler(
         }
 
         var range = ClinicalGmt6DateFilter.ParseRange(fromDateGmt6, toDateGmt6);
-        var count = await persistence.CountCompletedEncountersAsync(
+        var snapshot = await persistence.GetCompletedEncountersMetricsAsync(
             auth.TenantId,
             range.FromUtc,
             range.ToExclusiveUtc,
@@ -43,10 +49,15 @@ public sealed class GetClinicEncountersMetricHandler(
 
         await WriteAuditSafeAsync(auth, ClinicalAuditOutcome.Succeeded, null, ct);
 
+        var bySpecialist = snapshot.BySpecialist
+            .OrderBy(s => s.SpecialistId)
+            .Select(s => new SpecialistCompletedEncountersView(s.SpecialistId, s.CompletedEncounters))
+            .ToList();
+
         return new ClinicalKpiEnvelopeView(
             "COMPLETED_ENCOUNTERS",
             "AVAILABLE",
-            new ClinicEncountersKpiData(count),
+            new ClinicEncountersKpiData(snapshot.CompletedEncounters, bySpecialist),
             ClinicalGmt6DateFilter.FormatIsoGmt6(timeProvider.GetUtcNow()),
             range.NormalizedFromDateGmt6,
             range.NormalizedToDateGmt6,

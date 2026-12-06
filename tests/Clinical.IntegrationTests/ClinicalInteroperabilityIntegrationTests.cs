@@ -290,6 +290,9 @@ public sealed class ClinicalInteroperabilityIntegrationTests : IAsyncLifetime
         File.WriteAllText(aKeyFile, agendaConsumerKey);
         File.WriteAllText(bKeyFile, billingConsumerKey);
         File.WriteAllText(dKeyFile, docsConsumerKey);
+        var prescriptionKey = "prescription-" + Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        var rxKeyFile = Path.Combine(_tempDir, "c-prescription.key");
+        File.WriteAllText(rxKeyFile, prescriptionKey);
 
         var grpcOpts = new InternalGrpcOptions
         {
@@ -302,7 +305,8 @@ public sealed class ClinicalInteroperabilityIntegrationTests : IAsyncLifetime
                 [InternalGrpcConsumerNames.Platform] = new() { ServiceKeyFilePath = pKeyFile },
                 [InternalGrpcConsumerNames.Agenda] = new() { ServiceKeyFilePath = aKeyFile },
                 [InternalGrpcConsumerNames.Billing] = new() { ServiceKeyFilePath = bKeyFile },
-                [InternalGrpcConsumerNames.Documents] = new() { ServiceKeyFilePath = dKeyFile }
+                [InternalGrpcConsumerNames.Documents] = new() { ServiceKeyFilePath = dKeyFile },
+                [InternalGrpcConsumerNames.Prescription] = new() { ServiceKeyFilePath = rxKeyFile }
             }
         };
         using var material = grpcOpts.ValidateAndLoadMaterial();
@@ -429,6 +433,53 @@ public sealed class ClinicalInteroperabilityIntegrationTests : IAsyncLifetime
             Assert.Equal(regAssigned.PatientId.ToString("D"), summary.PatientId);
             Assert.Equal(EncounterSummaryStatus.EnCurso, summary.Status);
             Assert.Equal(string.Empty, summary.EndedAtUtc);
+
+            _identityState.Accounts[(t1, spec1)] = _identityState.Accounts[(t1, spec1)] with { CanUploadStudies = false };
+            var uploadScope = await accessClient.GetAuthorizedPatientScopeAsync(new GetAuthorizedPatientScopeRequest
+            {
+                TenantId = t1.ToString("D"),
+                ActorAccountId = spec1.ToString("D"),
+                ClaimedRole = "ESPECIALISTA",
+                Capability = ClinicalAccessCapability.DocumentsUploadStudy
+            }, headers: KeyMeta(docsConsumerKey));
+            Assert.Equal(AuthorizedScopeKind.Empty, uploadScope.ScopeKind);
+            Assert.Empty(uploadScope.AllowedPatientIds);
+
+            var rx = new EvaluatePrescriptionAccessRequest
+            {
+                TenantId = t1.ToString("D"),
+                SpecialistAccountId = spec1.ToString("D"),
+                PatientId = regAssigned.PatientId.ToString("D"),
+                RecordId = regAssigned.ClinicalRecordId.ToString("D"),
+                EncounterId = enc.Encounter.Id.ToString("D")
+            };
+            var allowedRx = await accessClient.EvaluatePrescriptionAccessAsync(rx, headers: KeyMeta(prescriptionKey));
+            Assert.Equal(AccessEvaluationOutcome.Allowed, allowedRx.Outcome);
+            Assert.Equal("Pedro Lara", allowedRx.PatientDisplayName);
+            Assert.Equal(regAssigned.PatientCode, allowedRx.PatientCode);
+
+            var wrongConsumer = await Assert.ThrowsAsync<RpcException>(async () =>
+                await accessClient.EvaluatePrescriptionAccessAsync(rx, headers: KeyMeta(docsConsumerKey)));
+            Assert.Equal(StatusCode.PermissionDenied, wrongConsumer.StatusCode);
+
+            var duplicateKey = KeyMeta(prescriptionKey);
+            duplicateKey.Add(InternalGrpcOptions.ServiceKeyHeaderName, prescriptionKey);
+            var duplicate = await Assert.ThrowsAsync<RpcException>(async () =>
+                await accessClient.EvaluatePrescriptionAccessAsync(rx, headers: duplicateKey));
+            Assert.Equal(StatusCode.Unauthenticated, duplicate.StatusCode);
+
+            var wrongEncounter = rx.Clone();
+            wrongEncounter.EncounterId = Guid.NewGuid().ToString("D");
+            var missing = await accessClient.EvaluatePrescriptionAccessAsync(wrongEncounter, headers: KeyMeta(prescriptionKey));
+            Assert.Equal(AccessEvaluationOutcome.Denied, missing.Outcome);
+            Assert.Empty(missing.PatientDisplayName);
+
+            rx.SpecialistAccountId = otherSpec.ToString("D");
+            var deniedRx = await accessClient.EvaluatePrescriptionAccessAsync(rx, headers: KeyMeta(prescriptionKey));
+            Assert.Equal(AccessEvaluationOutcome.Denied, deniedRx.Outcome);
+            Assert.Empty(deniedRx.PatientDisplayName);
+            Assert.Empty(deniedRx.PatientCode);
+            Assert.Empty(deniedRx.RecordId);
 
             // 6. Role mismatch / inactive account / suspended tenant fail-closed
             var mismatchEx = await Assert.ThrowsAsync<RpcException>(async () =>
@@ -600,6 +651,112 @@ public sealed class ClinicalInteroperabilityIntegrationTests : IAsyncLifetime
         var countT2 = (await (await client.SendAsync(AuthedRequest(HttpMethod.Get, "/v1/metrics/clinic/encounters", admin2Jwt)))
             .Content.ReadFromJsonAsync<ClinicalKpiEnvelopeView>())!;
         Assert.Equal(0, countT2.Data!.CompletedEncounters);
+    }
+
+    [Fact]
+    public async Task MetricsBi_BySpecialistHistoricalAttributionAuditAndOpenApi_WorksEndToEnd()
+    {
+        await _pgFixture.ResetClinicalDataAsync();
+
+        var t1 = _pgFixture.Tenant1Id;
+        var t2 = _pgFixture.Tenant2Id;
+        var admin1 = Guid.NewGuid();
+        var spec1 = Guid.NewGuid();
+        var spec2 = Guid.NewGuid();
+        var admin2 = Guid.NewGuid();
+
+        SeedActive(t1, admin1, OrganizationalRole.AdminClinica, canRegister: true, canAssignInitial: true);
+        SeedActive(t1, spec1, OrganizationalRole.Especialista, canRegister: true);
+        SeedActive(t1, spec2, OrganizationalRole.Especialista, canRegister: true);
+        SeedActive(t2, admin2, OrganizationalRole.AdminClinica, canRegister: true, canAssignInitial: true);
+        _identityState.Specialists[(t1, spec1)] = new IdentitySpecialistInfo(true, "Dra. Uno", "General");
+        _identityState.Specialists[(t1, spec2)] = new IdentitySpecialistInfo(true, "Dr. Dos", "Cardiología");
+
+        await using var factory = CreateApiFactory().WithWebHostBuilder(b =>
+            b.ConfigureAppConfiguration((_, cfg) =>
+                cfg.AddInMemoryCollection(new Dictionary<string, string?> { ["OpenApi:Enabled"] = "true" })));
+        using var client = factory.CreateClient();
+        var admin1Jwt = MintJwt(t1, admin1, "ADMIN_CLINICA");
+        var spec1Jwt = MintJwt(t1, spec1, "ESPECIALISTA");
+        var spec2Jwt = MintJwt(t1, spec2, "ESPECIALISTA");
+        var admin2Jwt = MintJwt(t2, admin2, "ADMIN_CLINICA");
+
+        // Register patient, assign spec1, create 2 finalized encounters by spec1 and 1 in-progress by spec1
+        var reg = (await (await client.SendAsync(AuthedJson(HttpMethod.Post, "/v1/patients", admin1Jwt,
+            new RegisterPatientHttpRequest("Ana", "Gómez", null, new DateOnly(1990, 5, 10))))).Content.ReadFromJsonAsync<RegisterPatientHttpResponse>())!;
+        await client.SendAsync(AuthedJson(HttpMethod.Post, $"/v1/clinical-records/{reg.ClinicalRecordId:D}/primary-assignment", admin1Jwt,
+            new AssignPrimarySpecialistHttpRequest(spec1)));
+
+        for (var i = 0; i < 2; i++)
+        {
+            var e = (await (await client.SendAsync(AuthedJson(HttpMethod.Post, $"/v1/clinical-records/{reg.ClinicalRecordId:D}/encounters", spec1Jwt,
+                new StartEncounterHttpRequest($"Motivo sensible secreto {i}")))).Content.ReadFromJsonAsync<EncounterStartView>())!;
+            await client.SendAsync(AuthedJson(HttpMethod.Post, $"/v1/encounters/{e.Encounter.Id:D}/finalize", spec1Jwt,
+                new FinalizeEncounterHttpRequest(e.Encounter.ConcurrencyStamp)));
+        }
+
+        await client.SendAsync(AuthedJson(HttpMethod.Post, $"/v1/clinical-records/{reg.ClinicalRecordId:D}/encounters", spec1Jwt,
+            new StartEncounterHttpRequest("En curso no contabilizada")));
+
+        // Register a second patient for spec2 and deactivate spec1; spec2 finalizes 1 encounter
+        var reg2 = (await (await client.SendAsync(AuthedJson(HttpMethod.Post, "/v1/patients", admin1Jwt,
+            new RegisterPatientHttpRequest("Carlos", "Ruiz", null, new DateOnly(1988, 3, 20))))).Content.ReadFromJsonAsync<RegisterPatientHttpResponse>())!;
+        var assign2Resp = await client.SendAsync(AuthedJson(HttpMethod.Post, $"/v1/clinical-records/{reg2.ClinicalRecordId:D}/primary-assignment", admin1Jwt,
+            new AssignPrimarySpecialistHttpRequest(spec2)));
+        Assert.True(assign2Resp.IsSuccessStatusCode);
+        _identityState.Specialists[(t1, spec1)] = new IdentitySpecialistInfo(false, "Dra. Uno", "General");
+
+        var startSpec2Resp = await client.SendAsync(AuthedJson(HttpMethod.Post, $"/v1/clinical-records/{reg2.ClinicalRecordId:D}/encounters", spec2Jwt,
+            new StartEncounterHttpRequest("Atención Dos")));
+        Assert.Equal(HttpStatusCode.Created, startSpec2Resp.StatusCode);
+        var eSpec2 = (await startSpec2Resp.Content.ReadFromJsonAsync<EncounterStartView>())!;
+        await client.SendAsync(AuthedJson(HttpMethod.Post, $"/v1/encounters/{eSpec2.Encounter.Id:D}/finalize", spec2Jwt,
+            new FinalizeEncounterHttpRequest(eSpec2.Encounter.ConcurrencyStamp)));
+
+        // Query metric -> total 3, spec1=2 (historical attribution preserved!), spec2=1
+        var rawResp = await client.SendAsync(AuthedRequest(HttpMethod.Get, "/v1/metrics/clinic/encounters", admin1Jwt));
+        Assert.Equal(HttpStatusCode.OK, rawResp.StatusCode);
+        var rawJson = await rawResp.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("Motivo sensible", rawJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Ana", rawJson, StringComparison.OrdinalIgnoreCase);
+
+        var metric = System.Text.Json.JsonSerializer.Deserialize<ClinicalKpiEnvelopeView>(
+            rawJson,
+            new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!;
+        Assert.Equal("AVAILABLE", metric.Status);
+        Assert.NotNull(metric.Data);
+        Assert.Equal(3, metric.Data.CompletedEncounters);
+        Assert.Equal(2, metric.Data.BySpecialist.Count);
+        Assert.Equal(2, metric.Data.BySpecialist.Single(s => s.SpecialistId == spec1).CompletedEncounters);
+        Assert.Equal(1, metric.Data.BySpecialist.Single(s => s.SpecialistId == spec2).CompletedEncounters);
+        Assert.Equal(metric.Data.CompletedEncounters, metric.Data.BySpecialist.Sum(s => s.CompletedEncounters));
+
+        // Empty period -> 0 real & empty bySpecialist
+        var emptyMetric = (await (await client.SendAsync(AuthedRequest(HttpMethod.Get, "/v1/metrics/clinic/encounters?fromDateGmt6=2025-01-01&toDateGmt6=2025-01-31", admin1Jwt)))
+            .Content.ReadFromJsonAsync<ClinicalKpiEnvelopeView>())!;
+        Assert.Equal(0, emptyMetric.Data!.CompletedEncounters);
+        Assert.Empty(emptyMetric.Data.BySpecialist);
+
+        // Tenant 2 isolated
+        var t2Metric = (await (await client.SendAsync(AuthedRequest(HttpMethod.Get, "/v1/metrics/clinic/encounters", admin2Jwt)))
+            .Content.ReadFromJsonAsync<ClinicalKpiEnvelopeView>())!;
+        Assert.Equal(0, t2Metric.Data!.CompletedEncounters);
+
+        // Verify audit event persisted in Tenant 1 DB
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var sessionFactory = scope.ServiceProvider.GetRequiredService<TenantDatabaseSessionFactory>();
+            await using var session = await sessionFactory.OpenVerifiedSessionAsync(t1, CancellationToken.None);
+            var auditCount = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.CountAsync(
+                session.DbContext.ClinicalAuditEvents,
+                a => a.Operation == "GET_CLINIC_ENCOUNTERS_METRIC" && a.Outcome == "Succeeded");
+            Assert.True(auditCount >= 2);
+        }
+
+        // OpenAPI includes bySpecialist
+        var openApi = await client.GetStringAsync("/openapi/v1.json");
+        Assert.Contains("/v1/metrics/clinic/encounters", openApi, StringComparison.Ordinal);
+        Assert.Contains("bySpecialist", openApi, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1303,7 +1460,7 @@ public sealed class ClinicalInteroperabilityIntegrationTests : IAsyncLifetime
     }
 
     private sealed record PlatformTenantState(TenantOperationalState State, bool MayAuthenticate);
-    private sealed record IdentityAccountState(OrganizationalRole Role, bool Active, bool MustChangePassword, bool CanRegisterPatients, bool CanAssignInitialPrimary, IReadOnlyList<Guid> LinkedSpecialistIds);
+    private sealed record IdentityAccountState(OrganizationalRole Role, bool Active, bool MustChangePassword, bool CanRegisterPatients, bool CanAssignInitialPrimary, IReadOnlyList<Guid> LinkedSpecialistIds, bool CanUploadStudies = true);
     private sealed record IdentitySpecialistInfo(bool Active, string FullName, string Specialty);
     private sealed record FakeAgendaAppointment(Guid TenantId, Guid AppointmentId, Guid PatientId, Guid SpecialistId, AppointmentStatus Status);
 
@@ -1353,7 +1510,7 @@ public sealed class ClinicalInteroperabilityIntegrationTests : IAsyncLifetime
             var resp = new GetAccountAuthorizationContextResponse
             {
                 TenantId = tid.ToString("D"), AccountId = aid.ToString("D"), Role = acc.Role, Active = acc.Active, MustChangePassword = acc.MustChangePassword,
-                Permissions = new StaffPermissionsSnapshot { CanPrescribe = acc.Role == OrganizationalRole.Especialista, CanRegisterPatients = acc.CanRegisterPatients, CanAssignInitialPrimary = acc.CanAssignInitialPrimary, CanUploadStudies = true }
+                Permissions = new StaffPermissionsSnapshot { CanPrescribe = acc.Role == OrganizationalRole.Especialista, CanRegisterPatients = acc.CanRegisterPatients, CanAssignInitialPrimary = acc.CanAssignInitialPrimary, CanUploadStudies = acc.CanUploadStudies }
             };
             foreach (var s in acc.LinkedSpecialistIds) resp.LinkedSpecialistIds.Add(s.ToString("D"));
             return Task.FromResult(resp);

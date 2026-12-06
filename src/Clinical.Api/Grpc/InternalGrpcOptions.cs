@@ -12,8 +12,9 @@ public static class InternalGrpcConsumerNames
     public const string Agenda = "Agenda";
     public const string Billing = "Billing";
     public const string Documents = "Documents";
+    public const string Prescription = "Prescription";
 
-    public static readonly IReadOnlyList<string> All = [Platform, Agenda, Billing, Documents];
+    public static readonly IReadOnlyList<string> All = [Platform, Agenda, Billing, Documents, Prescription];
 }
 
 public sealed class InternalGrpcConsumerOptions

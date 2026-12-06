@@ -57,6 +57,29 @@ public sealed class EvaluateInternalAccessHandler(
 {
     public const int DefaultMaxScopeLimit = 10_000;
 
+    public async Task<PatientRecordLookup?> EvaluatePrescriptionAccessAsync(
+        Guid tenantId,
+        Guid specialistAccountId,
+        Guid patientId,
+        Guid recordId,
+        Guid encounterId,
+        string correlationId,
+        IPatientPersistence patients,
+        CancellationToken ct)
+    {
+        var auth = await ResolveEffectiveActorAsync(tenantId, specialistAccountId, "ESPECIALISTA", correlationId, ct);
+        var target = await persistence.GetPatientAccessTargetAsync(tenantId, patientId, recordId, encounterId, ct);
+        if (!target.PatientExists || target.RecordId != recordId || !target.EncounterExists ||
+            ResolveClinicalBasis(auth, target) == InternalAccessBasis.Unspecified)
+        {
+            return null;
+        }
+
+        var scope = ClinicalAuthorizationPolicy.ResolveVisiblePatientScope(auth);
+        var patient = await patients.GetByIdAsync(auth.ToExecutionContext(), patientId, ct, scope);
+        return patient?.ClinicalRecordId == recordId ? patient : null;
+    }
+
     public async Task<EvaluateInternalAccessResult> EvaluatePatientAccessAsync(
         Guid tenantId,
         Guid actorAccountId,
@@ -104,7 +127,7 @@ public sealed class EvaluateInternalAccessHandler(
     {
         var auth = await ResolveEffectiveActorAsync(tenantId, actorAccountId, claimedRoleRaw, correlationId, ct);
 
-        if (!IsCapabilityAllowedForRoleScope(auth.Role, capability))
+        if (!IsCapabilityAllowedForRoleScope(auth, capability))
         {
             return new AuthorizedInternalScopeResult(InternalScopeKind.Empty, new HashSet<Guid>(), DefaultMaxScopeLimit);
         }
@@ -179,19 +202,19 @@ public sealed class EvaluateInternalAccessHandler(
         }
     }
 
-    private static bool IsCapabilityAllowedForRoleScope(ClinicalOrgRole role, InternalAccessCapability capability) =>
+    private static bool IsCapabilityAllowedForRoleScope(ClinicalAuthorizationContext auth, InternalAccessCapability capability) =>
         capability switch
         {
             InternalAccessCapability.AgendaListAppointments or InternalAccessCapability.AgendaReadAppointment =>
-                role is ClinicalOrgRole.AdminClinica or ClinicalOrgRole.Especialista or ClinicalOrgRole.Auxiliar,
+                auth.Role is ClinicalOrgRole.AdminClinica or ClinicalOrgRole.Especialista or ClinicalOrgRole.Auxiliar,
             InternalAccessCapability.AgendaManageAppointment =>
-                role is ClinicalOrgRole.AdminClinica or ClinicalOrgRole.Auxiliar,
+                auth.Role is ClinicalOrgRole.AdminClinica or ClinicalOrgRole.Auxiliar,
             InternalAccessCapability.BillingReadPatientBilling or InternalAccessCapability.BillingManageBilling =>
-                role is ClinicalOrgRole.AdminClinica or ClinicalOrgRole.Auxiliar,
+                auth.Role is ClinicalOrgRole.AdminClinica or ClinicalOrgRole.Auxiliar,
             InternalAccessCapability.DocumentsReadStudy =>
-                role is ClinicalOrgRole.Especialista or ClinicalOrgRole.Auxiliar,
+                auth.Role is ClinicalOrgRole.Especialista or ClinicalOrgRole.Auxiliar,
             InternalAccessCapability.DocumentsUploadStudy =>
-                role == ClinicalOrgRole.Especialista,
+                auth.Role == ClinicalOrgRole.Especialista && auth.CanUploadStudies,
             _ => false
         };
 
