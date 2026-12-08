@@ -436,6 +436,7 @@ public sealed class ClinicalAuthorizationAndEndpointsIntegrationTests : IAsyncLi
             Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(req)).StatusCode);
         }
 
+        Guid specUpdatedStamp;
         using (var req = AuthedJson(
                    HttpMethod.Put,
                    $"/v1/patients/{createdA.PatientId:D}",
@@ -447,7 +448,10 @@ public sealed class ClinicalAuthorizationAndEndpointsIntegrationTests : IAsyncLi
                        "Gomez",
                        new DateOnly(1992, 5, 14))))
         {
-            Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(req)).StatusCode);
+            var resp = await client.SendAsync(req);
+            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+            var updated = (await resp.Content.ReadFromJsonAsync<PatientAdministrativeHttpResponse>())!;
+            specUpdatedStamp = updated.ConcurrencyStamp;
         }
 
         using (var req = AuthedJson(
@@ -455,7 +459,7 @@ public sealed class ClinicalAuthorizationAndEndpointsIntegrationTests : IAsyncLi
                    $"/v1/patients/{createdA.PatientId:D}",
                    spec2Jwt,
                    new UpdatePatientAdministrativeHttpRequest(
-                       createdA.ConcurrencyStamp,
+                       specUpdatedStamp,
                        "Lucia",
                        "Ramirez",
                        "Gomez",
@@ -542,7 +546,7 @@ public sealed class ClinicalAuthorizationAndEndpointsIntegrationTests : IAsyncLi
                    $"/v1/patients/{createdA.PatientId:D}",
                    aux1Jwt,
                    new UpdatePatientAdministrativeHttpRequest(
-                       createdA.ConcurrencyStamp,
+                       specUpdatedStamp,
                        "Lucia",
                        "Ramirez",
                        "Gomez",
@@ -553,7 +557,7 @@ public sealed class ClinicalAuthorizationAndEndpointsIntegrationTests : IAsyncLi
             Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
             var updated = (await resp.Content.ReadFromJsonAsync<PatientAdministrativeHttpResponse>())!;
             updatedStamp = updated.ConcurrencyStamp;
-            Assert.NotEqual(createdA.ConcurrencyStamp, updatedStamp);
+            Assert.NotEqual(specUpdatedStamp, updatedStamp);
         }
 
         using (var req = AuthedJson(
