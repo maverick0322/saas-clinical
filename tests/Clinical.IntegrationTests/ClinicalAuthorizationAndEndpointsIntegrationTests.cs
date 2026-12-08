@@ -447,7 +447,21 @@ public sealed class ClinicalAuthorizationAndEndpointsIntegrationTests : IAsyncLi
                        "Gomez",
                        new DateOnly(1992, 5, 14))))
         {
-            Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(req)).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(req)).StatusCode);
+        }
+
+        using (var req = AuthedJson(
+                   HttpMethod.Put,
+                   $"/v1/patients/{createdA.PatientId:D}",
+                   spec2Jwt,
+                   new UpdatePatientAdministrativeHttpRequest(
+                       createdA.ConcurrencyStamp,
+                       "Lucia",
+                       "Ramirez",
+                       "Gomez",
+                       new DateOnly(1992, 5, 14))))
+        {
+            Assert.Equal(HttpStatusCode.NotFound, (await client.SendAsync(req)).StatusCode);
         }
 
         // 7. spec2 (not primary) gets 404 on Patient A and 0 items in search
