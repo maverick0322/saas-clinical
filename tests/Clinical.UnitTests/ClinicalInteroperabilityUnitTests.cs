@@ -64,13 +64,30 @@ public sealed class ClinicalInteroperabilityUnitTests
             InternalAccessOutcome.Allowed,
             (await handler.EvaluatePatientAccessAsync(tenantId, auxId, "AUXILIAR", patientId, null, null, InternalAccessCapability.BillingManageBilling, "c7", CancellationToken.None)).Outcome);
 
-        // AdminClinica: allowed for Agenda/Billing, forbidden for Documents
+        // AdminClinica: allowed for Agenda read and Billing, forbidden for AgendaManageAppointment and Documents
         Assert.Equal(
             InternalAccessOutcome.Allowed,
-            (await handler.EvaluatePatientAccessAsync(tenantId, adminId, "ADMIN_CLINICA", patientId, null, null, InternalAccessCapability.AgendaManageAppointment, "c8", CancellationToken.None)).Outcome);
+            (await handler.EvaluatePatientAccessAsync(tenantId, adminId, "ADMIN_CLINICA", patientId, null, null, InternalAccessCapability.AgendaReadAppointment, "c8a", CancellationToken.None)).Outcome);
+        var adminManage = await handler.EvaluatePatientAccessAsync(tenantId, adminId, "ADMIN_CLINICA", patientId, null, null, InternalAccessCapability.AgendaManageAppointment, "c8b", CancellationToken.None);
+        Assert.Equal(InternalAccessOutcome.Denied, adminManage.Outcome);
+        Assert.Equal("FORBIDDEN_AGENDA_ROLE", adminManage.ReasonCode);
         Assert.Equal(
             InternalAccessOutcome.Denied,
             (await handler.EvaluatePatientAccessAsync(tenantId, adminId, "ADMIN_CLINICA", patientId, null, null, InternalAccessCapability.DocumentsReadStudy, "c9", CancellationToken.None)).Outcome);
+
+        // Auxiliar linked to specId: allowed to manage appointment when primary specialist is assigned
+        var auxManage = await handler.EvaluatePatientAccessAsync(tenantId, auxId, "AUXILIAR", patientId, null, null, InternalAccessCapability.AgendaManageAppointment, "c9b", CancellationToken.None);
+        Assert.Equal(InternalAccessOutcome.Allowed, auxManage.Outcome);
+
+        // Auxiliar cannot manage appointment when patient has no active primary specialist
+        var unassignedHandler = new EvaluateInternalAccessHandler(
+            new EffectiveAuthorizationResolver(
+                new StubPlatformClient(tenantId),
+                new StubIdentityClient(tenantId, specId, auxId, adminId)),
+            new StubInteropPersistence(patientId, recordId, null));
+        var auxUnassigned = await unassignedHandler.EvaluatePatientAccessAsync(tenantId, auxId, "AUXILIAR", patientId, null, null, InternalAccessCapability.AgendaManageAppointment, "c9c", CancellationToken.None);
+        Assert.Equal(InternalAccessOutcome.Denied, auxUnassigned.Outcome);
+        Assert.Equal("PRIMARY_ASSIGNMENT_REQUIRED", auxUnassigned.ReasonCode);
 
         // Unlinked specialist denied
         Assert.Equal(
@@ -104,11 +121,16 @@ public sealed class ClinicalInteroperabilityUnitTests
             Task.FromResult<IdentitySpecialistSummary?>(null);
     }
 
-    private sealed class StubInteropPersistence(Guid patientId, Guid recordId, Guid specId) : IClinicalInteroperabilityPersistence
+    private sealed class StubInteropPersistence(Guid patientId, Guid recordId, Guid? specId) : IClinicalInteroperabilityPersistence
     {
         public Task<PatientAccessTargetInfo> GetPatientAccessTargetAsync(Guid tenantId, Guid requestedPatientId, Guid? expectedRecordId, Guid? expectedEncounterId, CancellationToken cancellationToken) =>
             Task.FromResult(requestedPatientId == patientId
-                ? new PatientAccessTargetInfo(true, recordId, true, specId, new HashSet<Guid> { specId })
+                ? new PatientAccessTargetInfo(
+                    true,
+                    recordId,
+                    true,
+                    specId,
+                    specId.HasValue ? new HashSet<Guid> { specId.Value } : new HashSet<Guid>())
                 : new PatientAccessTargetInfo(false, null, false, null, new HashSet<Guid>()));
 
         public Task<IReadOnlySet<Guid>> GetAuthorizedPatientIdsAsync(Guid tenantId, ClinicalPatientAccessScope accessScope, int maxLimit, CancellationToken cancellationToken) =>

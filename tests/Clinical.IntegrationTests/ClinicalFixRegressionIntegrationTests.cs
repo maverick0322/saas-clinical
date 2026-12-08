@@ -358,10 +358,10 @@ public sealed class ClinicalFixRegressionIntegrationTests : IAsyncLifetime
             HttpMethod.Post, $"/v1/clinical-records/{nonExistentId:D}/primary-assignment", specWithRegJwt,
             new AssignPrimarySpecialistHttpRequest(specWithReg)))).StatusCode);
 
-        Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(AuthedJson(
+        Assert.Equal(HttpStatusCode.NotFound, (await client.SendAsync(AuthedJson(
             HttpMethod.Put, $"/v1/patients/{created.PatientId:D}", specWithRegJwt,
             new UpdatePatientAdministrativeHttpRequest(created.ConcurrencyStamp, "Elena", "Torres", "Diaz", new DateOnly(1990, 8, 20))))).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(AuthedJson(
+        Assert.Equal(HttpStatusCode.NotFound, (await client.SendAsync(AuthedJson(
             HttpMethod.Put, $"/v1/patients/{nonExistentId:D}", specWithRegJwt,
             new UpdatePatientAdministrativeHttpRequest(created.ConcurrencyStamp, "Elena", "Torres", "Diaz", new DateOnly(1990, 8, 20))))).StatusCode);
 

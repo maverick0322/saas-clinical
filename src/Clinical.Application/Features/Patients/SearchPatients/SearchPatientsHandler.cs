@@ -65,6 +65,71 @@ public sealed class SearchPatientsHandler(IPatientPersistence persistence)
         return result;
     }
 
+    public async Task<PatientSearchPage> ListVisibleAsync(
+        ClinicalAuthorizationContext authorization,
+        string? searchTerm,
+        int page,
+        int pageSize,
+        IClinicalAuditWriter auditWriter,
+        TimeProvider timeProvider,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(authorization);
+        ArgumentNullException.ThrowIfNull(auditWriter);
+        ArgumentNullException.ThrowIfNull(timeProvider);
+
+        var normalizedPage = page < 1 ? 1 : page;
+        var normalizedSize = Math.Clamp(pageSize <= 0 ? 10 : pageSize, 1, MaxPageSize);
+        var scope = ClinicalAuthorizationPolicy.ResolveVisiblePatientScope(authorization);
+        var trimmed = searchTerm?.Trim() ?? string.Empty;
+
+        PatientSearchPage result;
+        if (trimmed.Length == 0)
+        {
+            result = await persistence.SearchAsync(
+                authorization.ToExecutionContext(),
+                new PatientSearchCriteria(null, [], normalizedPage, normalizedSize),
+                cancellationToken,
+                scope);
+        }
+        else if (PatientCode.LooksLikePatientCode(trimmed))
+        {
+            result = await persistence.SearchAsync(
+                authorization.ToExecutionContext(),
+                new PatientSearchCriteria(trimmed, [], normalizedPage, normalizedSize),
+                cancellationToken,
+                scope);
+        }
+        else
+        {
+            var tokens = NameNormalizer.TokenizeSearchQuery(trimmed);
+            result = tokens.Count == 0
+                ? new PatientSearchPage([], 0, normalizedPage, normalizedSize)
+                : await persistence.SearchAsync(
+                    authorization.ToExecutionContext(),
+                    new PatientSearchCriteria(null, tokens, normalizedPage, normalizedSize),
+                    cancellationToken,
+                    scope);
+        }
+
+        await auditWriter.WriteAsync(
+            authorization.TenantId,
+            new ClinicalAuditEvent(
+                Guid.CreateVersion7(),
+                timeProvider.GetUtcNow(),
+                authorization.AccountId,
+                authorization.Role.ToString(),
+                "LIST_PATIENTS",
+                "Patient",
+                null,
+                ClinicalAuditOutcome.Succeeded,
+                null,
+                authorization.CorrelationId),
+            cancellationToken);
+
+        return result;
+    }
+
     private async Task<PatientSearchPage> ExecuteSearchAsync(
         TenantExecutionContext context,
         SearchPatientsQuery query,

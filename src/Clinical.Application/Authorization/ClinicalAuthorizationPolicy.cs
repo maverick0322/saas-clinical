@@ -81,9 +81,12 @@ public static class ClinicalAuthorizationPolicy
 
         if (context.Role == ClinicalOrgRole.Especialista)
         {
-            throw Denied(
-                "CLINICAL_UPDATE_PATIENT_FORBIDDEN",
-                "Specialists cannot update administrative patient records.");
+            if (activeClinicalSpecialistIds.Contains(context.AccountId))
+            {
+                return;
+            }
+
+            throw ResourceNotAccessible();
         }
 
         if (context.Role == ClinicalOrgRole.Auxiliar

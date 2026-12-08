@@ -45,30 +45,6 @@ public sealed class UpdatePatientAdministrativeHandler(
 
         ValidateCommandIds(command);
 
-        if (authorization.Role == ClinicalOrgRole.Especialista)
-        {
-            const string code = "CLINICAL_UPDATE_PATIENT_FORBIDDEN";
-            await auditWriter.WriteAsync(
-                authorization.TenantId,
-                new ClinicalAuditEvent(
-                    Guid.CreateVersion7(),
-                    timeProvider.GetUtcNow(),
-                    authorization.AccountId,
-                    authorization.Role.ToString(),
-                    "UPDATE_PATIENT_ADMINISTRATIVE",
-                    "Patient",
-                    command.PatientId,
-                    ClinicalAuditOutcome.Denied,
-                    code,
-                    authorization.CorrelationId),
-                cancellationToken);
-
-            throw new ClinicalApplicationException(
-                ClinicalErrorCode.PermissionDenied,
-                "Specialists cannot update administrative patient records in CLINICAL-04.",
-                code);
-        }
-
         var scope = ClinicalAuthorizationPolicy.ResolveVisiblePatientScope(authorization);
         var auditEvent = new ClinicalAuditEvent(
             Guid.CreateVersion7(),

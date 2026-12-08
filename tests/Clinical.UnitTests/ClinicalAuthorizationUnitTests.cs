@@ -129,9 +129,10 @@ public sealed class ClinicalAuthorizationUnitTests
 
         ClinicalAuthorizationPolicy.EnsureCanUpdatePatientAdministrative(admin, new HashSet<Guid>());
         ClinicalAuthorizationPolicy.EnsureCanUpdatePatientAdministrative(aux, new HashSet<Guid> { specialistId });
+        ClinicalAuthorizationPolicy.EnsureCanUpdatePatientAdministrative(specialist, new HashSet<Guid> { specialistId });
 
         Assert.Throws<ClinicalApplicationException>(() =>
-            ClinicalAuthorizationPolicy.EnsureCanUpdatePatientAdministrative(specialist, new HashSet<Guid> { specialistId }));
+            ClinicalAuthorizationPolicy.EnsureCanUpdatePatientAdministrative(specialist, new HashSet<Guid> { Guid.NewGuid() }));
         Assert.Throws<ClinicalApplicationException>(() =>
             ClinicalAuthorizationPolicy.EnsureCanUpdatePatientAdministrative(aux, new HashSet<Guid> { Guid.NewGuid() }));
     }
