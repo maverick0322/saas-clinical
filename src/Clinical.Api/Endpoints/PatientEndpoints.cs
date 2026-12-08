@@ -68,6 +68,7 @@ internal static class PatientEndpoints
                 string? q,
                 int? page,
                 int? pageSize,
+                Guid? specialistId,
                 HttpContext httpContext,
                 ClinicalAuthorizationRequestExecutor executor,
                 SearchPatientsHandler handler,
@@ -85,7 +86,8 @@ internal static class PatientEndpoints
                         pageSize ?? 10,
                         auditWriter,
                         timeProvider,
-                        token);
+                        token,
+                        specialistId);
 
                     var response = new SearchPatientsHttpResponse(
                         result.Items.Select(x => new PatientSearchItemHttpDto(

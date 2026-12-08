@@ -72,7 +72,8 @@ public sealed class SearchPatientsHandler(IPatientPersistence persistence)
         int pageSize,
         IClinicalAuditWriter auditWriter,
         TimeProvider timeProvider,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Guid? specialistId = null)
     {
         ArgumentNullException.ThrowIfNull(authorization);
         ArgumentNullException.ThrowIfNull(auditWriter);
@@ -81,6 +82,23 @@ public sealed class SearchPatientsHandler(IPatientPersistence persistence)
         var normalizedPage = page < 1 ? 1 : page;
         var normalizedSize = Math.Clamp(pageSize <= 0 ? 10 : pageSize, 1, MaxPageSize);
         var scope = ClinicalAuthorizationPolicy.ResolveVisiblePatientScope(authorization);
+        if (specialistId.HasValue && specialistId.Value != Guid.Empty)
+        {
+            if (scope.AllowAllTenantPatients)
+            {
+                scope = ClinicalPatientAccessScope.ByActiveClinicalSpecialists(
+                    new HashSet<Guid> { specialistId.Value });
+            }
+            else if (scope.AllowedSpecialistIds.Contains(specialistId.Value))
+            {
+                scope = ClinicalPatientAccessScope.ByActiveClinicalSpecialists(
+                    new HashSet<Guid> { specialistId.Value });
+            }
+            else
+            {
+                scope = ClinicalPatientAccessScope.ByActiveClinicalSpecialists(new HashSet<Guid>());
+            }
+        }
         var trimmed = searchTerm?.Trim() ?? string.Empty;
 
         PatientSearchPage result;
