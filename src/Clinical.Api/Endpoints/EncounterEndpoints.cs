@@ -81,6 +81,29 @@ internal static class EncounterEndpoints
             .WithTags("Encounters")
             .RequireAuthorization();
 
+        encounterGroup.MapGet("/billable", async (
+                int? page,
+                int? pageSize,
+                HttpContext httpContext,
+                ClinicalAuthorizationRequestExecutor executor,
+                ClinicalEncounterHandler handler,
+                CancellationToken ct) =>
+            await executor.ExecuteAsync(
+                httpContext,
+                async (auth, token) => Results.Ok(await handler.ListBillableAsync(
+                    auth,
+                    page ?? 1,
+                    pageSize ?? 50,
+                    token)),
+                ct))
+            .WithName("ListBillableEncounters")
+            .WithSummary("List finalized encounters available for administrative billing")
+            .WithDescription("Returns administrative-only finalized encounter summaries within the actor's visible scope (AdminClinica or linked Auxiliar).")
+            .Produces<Clinical.Application.Common.BillableEncounterPage>(StatusCodes.Status200OK)
+            .Produces<ProblemDetails>(StatusCodes.Status401Unauthorized)
+            .Produces<ProblemDetails>(StatusCodes.Status403Forbidden)
+            .Produces<ProblemDetails>(StatusCodes.Status503ServiceUnavailable);
+
         encounterGroup.MapGet("/{encounterId:guid}", async (
                 Guid encounterId,
                 HttpContext httpContext,

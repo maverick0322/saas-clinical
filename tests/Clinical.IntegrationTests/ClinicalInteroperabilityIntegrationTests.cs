@@ -359,7 +359,7 @@ public sealed class ClinicalInteroperabilityIntegrationTests : IAsyncLifetime
                 }, headers: KeyMeta(billingConsumerKey)));
             Assert.Equal(StatusCode.PermissionDenied, provEx.StatusCode);
 
-            // 2. Agenda unassigned initial appointment administrative exception vs specialist/auxiliar scope
+            // 2. Agenda policy: AdminClinica and unassigned patient cannot manage appointments; linked Auxiliar can manage assigned patient
             var adminUnassigned = await accessClient.EvaluatePatientAccessAsync(new EvaluatePatientAccessRequest
             {
                 TenantId = t1.ToString("D"),
@@ -368,8 +368,29 @@ public sealed class ClinicalInteroperabilityIntegrationTests : IAsyncLifetime
                 PatientId = regUnassigned.PatientId.ToString("D"),
                 Capability = ClinicalAccessCapability.AgendaManageAppointment
             }, headers: KeyMeta(agendaConsumerKey));
-            Assert.Equal(AccessEvaluationOutcome.Allowed, adminUnassigned.Outcome);
-            Assert.Equal(AccessBasis.AdminUnassignedInitialAppointment, adminUnassigned.AccessBasis);
+            Assert.Equal(AccessEvaluationOutcome.Denied, adminUnassigned.Outcome);
+            Assert.Equal("FORBIDDEN_AGENDA_ROLE", adminUnassigned.ReasonCode);
+
+            var auxUnassigned = await accessClient.EvaluatePatientAccessAsync(new EvaluatePatientAccessRequest
+            {
+                TenantId = t1.ToString("D"),
+                ActorAccountId = aux1.ToString("D"),
+                ClaimedRole = "AUXILIAR",
+                PatientId = regUnassigned.PatientId.ToString("D"),
+                Capability = ClinicalAccessCapability.AgendaManageAppointment
+            }, headers: KeyMeta(agendaConsumerKey));
+            Assert.Equal(AccessEvaluationOutcome.Denied, auxUnassigned.Outcome);
+            Assert.Equal("PRIMARY_ASSIGNMENT_REQUIRED", auxUnassigned.ReasonCode);
+
+            var auxAssigned = await accessClient.EvaluatePatientAccessAsync(new EvaluatePatientAccessRequest
+            {
+                TenantId = t1.ToString("D"),
+                ActorAccountId = aux1.ToString("D"),
+                ClaimedRole = "AUXILIAR",
+                PatientId = regAssigned.PatientId.ToString("D"),
+                Capability = ClinicalAccessCapability.AgendaManageAppointment
+            }, headers: KeyMeta(agendaConsumerKey));
+            Assert.Equal(AccessEvaluationOutcome.Allowed, auxAssigned.Outcome);
 
             // 3. Documents capability: Auxiliar can Read, cannot Upload; AdminClinica denied; RecordId resolved
             var auxReadDoc = await accessClient.EvaluatePatientAccessAsync(new EvaluatePatientAccessRequest

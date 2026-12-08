@@ -1,6 +1,8 @@
 using Clinical.Application.Authorization;
 using Clinical.Application.Common;
+using Clinical.Domain.Common;
 using Clinical.Domain.Encounters;
+using Clinical.Domain.Patients;
 using Clinical.Domain.Preparations;
 using Clinical.Infrastructure.Persistence.Records;
 using Clinical.Infrastructure.Security;
@@ -198,6 +200,87 @@ internal sealed class EfClinicalEncounterPersistence(
                     totalCount,
                     page,
                     pageSize);
+            },
+            cancellationToken);
+    }
+
+    public async Task<BillableEncounterPage> ListBillableAsync(
+        Guid tenantId,
+        ClinicalPatientAccessScope accessScope,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(accessScope);
+
+        if (!accessScope.AllowAllTenantPatients && accessScope.AllowedSpecialistIds.Count == 0)
+        {
+            return new BillableEncounterPage([], 0, page, pageSize);
+        }
+
+        return await ClinicalTransactionExecutor.ExecuteOperationAsync(
+            tenantId,
+            "list billable clinical encounters",
+            ConcurrencyMessage,
+            "Failed to list billable clinical encounters.",
+            logger,
+            async ct =>
+            {
+                await using var session = await sessionFactory.OpenVerifiedSessionAsync(tenantId, ct);
+
+                var query =
+                    from e in session.DbContext.ClinicalEncounters.AsNoTracking()
+                    join r in session.DbContext.ClinicalRecords.AsNoTracking() on e.ClinicalRecordId equals r.Id
+                    join p in session.DbContext.Patients.AsNoTracking() on r.PatientId equals p.Id
+                    where e.Status == "FINALIZADA"
+                    select new
+                    {
+                        e.Id,
+                        e.ClinicalRecordId,
+                        PatientId = p.Id,
+                        p.PatientCode,
+                        p.GivenNames,
+                        p.FirstSurname,
+                        p.SecondSurname,
+                        e.SpecialistAccountId,
+                        e.StartedAtUtc,
+                        e.EndedAtUtc
+                    };
+
+                if (!accessScope.AllowAllTenantPatients)
+                {
+                    var allowedIds = accessScope.AllowedSpecialistIds.ToArray();
+                    query = query.Where(x =>
+                        session.DbContext.PrimarySpecialistAssignments.Any(
+                            a => a.ClinicalRecordId == x.ClinicalRecordId
+                                && a.EndedAtUtc == null
+                                && allowedIds.Contains(a.SpecialistAccountId))
+                        || session.DbContext.TreatingSpecialistAssignments.Any(
+                            t => t.ClinicalRecordId == x.ClinicalRecordId
+                                && t.EndedAtUtc == null
+                                && allowedIds.Contains(t.SpecialistAccountId)));
+                }
+
+                var totalCount = await query.CountAsync(ct);
+                var rows = await query
+                    .OrderByDescending(x => x.EndedAtUtc ?? x.StartedAtUtc)
+                    .ThenByDescending(x => x.Id)
+                    .Skip((page - 1) * pageSize)
+                    .Take(pageSize)
+                    .ToListAsync(ct);
+
+                var items = rows
+                    .Select(x => new BillableEncounterItem(
+                        x.Id,
+                        x.PatientId,
+                        x.PatientCode,
+                        NameNormalizer.BuildFullName(x.GivenNames, x.FirstSurname, x.SecondSurname),
+                        x.SpecialistAccountId,
+                        x.StartedAtUtc,
+                        x.EndedAtUtc))
+                    .ToArray();
+
+                return new BillableEncounterPage(items, totalCount, page, pageSize);
             },
             cancellationToken);
     }

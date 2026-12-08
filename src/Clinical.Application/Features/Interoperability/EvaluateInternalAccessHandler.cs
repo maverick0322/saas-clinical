@@ -208,7 +208,7 @@ public sealed class EvaluateInternalAccessHandler(
             InternalAccessCapability.AgendaListAppointments or InternalAccessCapability.AgendaReadAppointment =>
                 auth.Role is ClinicalOrgRole.AdminClinica or ClinicalOrgRole.Especialista or ClinicalOrgRole.Auxiliar,
             InternalAccessCapability.AgendaManageAppointment =>
-                auth.Role is ClinicalOrgRole.AdminClinica or ClinicalOrgRole.Auxiliar,
+                auth.Role == ClinicalOrgRole.Auxiliar,
             InternalAccessCapability.BillingReadPatientBilling or InternalAccessCapability.BillingManageBilling =>
                 auth.Role is ClinicalOrgRole.AdminClinica or ClinicalOrgRole.Auxiliar,
             InternalAccessCapability.DocumentsReadStudy =>
@@ -252,23 +252,20 @@ public sealed class EvaluateInternalAccessHandler(
 
     private static EvaluateInternalAccessResult EvaluateAgendaManage(ClinicalAuthorizationContext auth, PatientAccessTargetInfo target)
     {
-        if (auth.Role == ClinicalOrgRole.Especialista)
+        if (auth.Role != ClinicalOrgRole.Auxiliar)
         {
-            return Denied("FORBIDDEN_AGENDA_ROLE", "Specialists cannot manage internal appointments.");
+            return Denied("FORBIDDEN_AGENDA_ROLE", "Solo personal auxiliar autorizado puede gestionar citas internas.");
         }
 
-        if (auth.Role == ClinicalOrgRole.AdminClinica)
+        if (!target.ActivePrimarySpecialistId.HasValue)
         {
-            var basis = target.ActivePrimarySpecialistId.HasValue
-                ? InternalAccessBasis.AdminClinicaAdministrative
-                : InternalAccessBasis.AdminUnassignedInitialAppointment;
-            return Allowed(target.RecordId, basis);
+            return Denied("PRIMARY_ASSIGNMENT_REQUIRED", "El paciente requiere un especialista responsable asignado antes de programar una cita.");
         }
 
         var clinicalBasis = ResolveClinicalBasis(auth, target);
         return clinicalBasis != InternalAccessBasis.Unspecified
             ? Allowed(target.RecordId, clinicalBasis)
-            : Denied("OUT_OF_AGENDA_SCOPE", "Auxiliary does not have an active clinical link to manage appointments for this patient.");
+            : Denied("OUT_OF_AGENDA_SCOPE", "No cuentas con vínculo clínico vigente para gestionar citas de este paciente.");
     }
 
     private static EvaluateInternalAccessResult EvaluateBilling(ClinicalAuthorizationContext auth, PatientAccessTargetInfo target)

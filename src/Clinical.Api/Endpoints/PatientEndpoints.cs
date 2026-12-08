@@ -64,6 +64,51 @@ internal static class PatientEndpoints
             .Produces<ProblemDetails>(StatusCodes.Status403Forbidden)
             .Produces<ProblemDetails>(StatusCodes.Status503ServiceUnavailable);
 
+        group.MapGet("/", async (
+                string? q,
+                int? page,
+                int? pageSize,
+                HttpContext httpContext,
+                ClinicalAuthorizationRequestExecutor executor,
+                SearchPatientsHandler handler,
+                IClinicalAuditWriter auditWriter,
+                TimeProvider timeProvider,
+                CancellationToken ct) =>
+            await executor.ExecuteAsync(
+                httpContext,
+                async (auth, token) =>
+                {
+                    var result = await handler.ListVisibleAsync(
+                        auth,
+                        q,
+                        page ?? 1,
+                        pageSize ?? 10,
+                        auditWriter,
+                        timeProvider,
+                        token);
+
+                    var response = new SearchPatientsHttpResponse(
+                        result.Items.Select(x => new PatientSearchItemHttpDto(
+                            x.PatientId,
+                            x.ClinicalRecordId,
+                            x.PatientCode,
+                            x.FullName,
+                            x.BirthYear)).ToArray(),
+                        result.TotalCount,
+                        result.Page,
+                        result.PageSize);
+
+                    return Results.Ok(response);
+                },
+                ct))
+            .WithName("ListVisiblePatients")
+            .WithSummary("List visible patients with optional live filter")
+            .WithDescription("Returns paginated visible patients for the authenticated actor's scope without requiring a 4-character minimum.")
+            .Produces<SearchPatientsHttpResponse>(StatusCodes.Status200OK)
+            .Produces<ProblemDetails>(StatusCodes.Status401Unauthorized)
+            .Produces<ProblemDetails>(StatusCodes.Status403Forbidden)
+            .Produces<ProblemDetails>(StatusCodes.Status503ServiceUnavailable);
+
         group.MapPost("/search", async (
                 SearchPatientsHttpRequest request,
                 HttpContext httpContext,

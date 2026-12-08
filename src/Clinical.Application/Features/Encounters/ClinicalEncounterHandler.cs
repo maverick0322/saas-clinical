@@ -172,6 +172,38 @@ public sealed class ClinicalEncounterHandler(
             result.PageSize);
     }
 
+    public async Task<BillableEncounterPage> ListBillableAsync(
+        ClinicalAuthorizationContext auth,
+        int page,
+        int pageSize,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(auth);
+
+        if (auth.Role is not (ClinicalOrgRole.AdminClinica or ClinicalOrgRole.Auxiliar))
+        {
+            await WriteDeniedAuditAsync(
+                auth,
+                "LIST_BILLABLE_ENCOUNTERS",
+                "ClinicalEncounter",
+                Guid.Empty,
+                "CLINICAL_BILLABLE_ENCOUNTERS_FORBIDDEN",
+                ct);
+            throw new ClinicalApplicationException(
+                ClinicalErrorCode.PermissionDenied,
+                "Only AdminClinica and Auxiliar can list billable encounters.",
+                "CLINICAL_BILLABLE_ENCOUNTERS_FORBIDDEN");
+        }
+
+        var normalizedPage = page < 1 ? 1 : page;
+        var normalizedSize = Math.Clamp(pageSize <= 0 ? 50 : pageSize, 1, 100);
+        var scope = ClinicalAuthorizationPolicy.ResolveVisiblePatientScope(auth);
+
+        var result = await persistence.ListBillableAsync(auth.TenantId, scope, normalizedPage, normalizedSize, ct);
+        await WriteSucceededAuditAsync(auth, "LIST_BILLABLE_ENCOUNTERS", "ClinicalEncounter", Guid.Empty, ct);
+        return result;
+    }
+
     public async Task<ClinicalEncounterView> GetByIdAsync(
         ClinicalAuthorizationContext auth,
         Guid encounterId,

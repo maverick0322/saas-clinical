@@ -10,6 +10,21 @@ public sealed record EncounterPage(
     int Page,
     int PageSize);
 
+public sealed record BillableEncounterItem(
+    Guid EncounterId,
+    Guid PatientId,
+    string PatientCode,
+    string PatientFullName,
+    Guid SpecialistAccountId,
+    DateTimeOffset StartedAtUtc,
+    DateTimeOffset? FinalizedAtUtc);
+
+public sealed record BillableEncounterPage(
+    IReadOnlyList<BillableEncounterItem> Items,
+    int TotalCount,
+    int Page,
+    int PageSize);
+
 public sealed record EncounterStartResult(
     ClinicalEncounter Encounter,
     PatientPreparation? ReviewedPreparation);
@@ -56,5 +71,12 @@ public interface IClinicalEncounterPersistence
         ClinicalPatientAccessScope accessScope,
         DateTimeOffset utcNow,
         ClinicalAuditEvent auditEvent,
+        CancellationToken cancellationToken);
+
+    Task<BillableEncounterPage> ListBillableAsync(
+        Guid tenantId,
+        ClinicalPatientAccessScope accessScope,
+        int page,
+        int pageSize,
         CancellationToken cancellationToken);
 }
